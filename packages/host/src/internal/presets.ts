@@ -3,14 +3,38 @@ import {
 	createModuleLogger,
 	type CompanionPresetDefinition,
 	type CompanionPresetDefinitions,
+	type CompanionPresetGroupTemplate,
+	type CompanionPresetLocalVariableInputField,
 	type CompanionPresetSection,
+	type JsonValue,
 } from '@companion-module/base'
 import { elementSchema } from '../schema/elements.js'
+import { presetLocalVariableInputFieldSchema } from '../schema/options.js'
 import type { ActionManager } from './actions.js'
 import type { FeedbackManager } from './feedback.js'
 import { BANNED_PROPS } from './util.js'
 
 const logger = createModuleLogger('PresetDefinitionsManager')
+
+/** Whether a value can be shown and edited by the input field of a preset local variable */
+function isValueValidForInput(input: CompanionPresetLocalVariableInputField, value: JsonValue | undefined): boolean {
+	switch (input.type) {
+		case 'textinput':
+			return typeof value === 'string'
+		case 'number':
+			return typeof value === 'number' && value >= input.min && value <= input.max
+		case 'checkbox':
+			return typeof value === 'boolean'
+		case 'colorpicker':
+			return typeof value === 'string' || typeof value === 'number'
+		case 'dropdown':
+			return input.choices.some((c) => c.id === value) || (!!input.allowCustom && typeof value === 'string')
+		case 'multidropdown':
+			return Array.isArray(value) && value.every((v) => input.choices.some((c) => c.id === v))
+		default:
+			return false
+	}
+}
 
 /** Guard against pathological nesting when recursing into building-block child groups */
 const MAX_PRESET_NESTING_DEPTH = 10
@@ -58,6 +82,8 @@ export interface PresetApiFeatures {
 	actionStoreResult: boolean
 	/** Presets may use `expression` local variables */
 	expressionLocalVariables: boolean
+	/** Simple local variables may define an `input` */
+	localVariableInputs: boolean
 	/** The internal action/feedback ids which presets are allowed to reference */
 	internalIds: ReadonlySet<string>
 }
@@ -85,22 +111,48 @@ export function sanitisePresetDefinitions(
 
 	/**
 	 * Drop any `expression` local variables which are malformed, or which the module is too old to use.
+	 * Also strips any malformed or disallowed `input` from simple local variables.
 	 * Returns the new localVariables array, and whether anything was dropped.
 	 */
 	function dropDisallowedLocalVariables(preset: CompanionPresetDefinition<any>): {
 		localVariables: typeof preset.localVariables
 		dropped: boolean
+		droppedInput: boolean
+		invalidStartupValues: string[]
 	} {
-		if (!Array.isArray(preset.localVariables)) return { localVariables: preset.localVariables, dropped: false }
+		if (!Array.isArray(preset.localVariables))
+			return { localVariables: preset.localVariables, dropped: false, droppedInput: false, invalidStartupValues: [] }
 
 		let dropped = false
-		const localVariables = preset.localVariables.filter((localVariable) => {
-			if (localVariable?.variableType !== 'expression') return true
-			if (apiFeatures.expressionLocalVariables && typeof localVariable.expression === 'string') return true
-			dropped = true
-			return false
-		})
-		return { localVariables, dropped }
+		let droppedInput = false
+		const invalidStartupValues: string[] = []
+		const localVariables: NonNullable<typeof preset.localVariables> = []
+		for (const localVariable of preset.localVariables) {
+			if (localVariable?.variableType === 'expression') {
+				if (apiFeatures.expressionLocalVariables && typeof localVariable.expression === 'string') {
+					localVariables.push(localVariable)
+				} else {
+					dropped = true
+				}
+			} else if (localVariable?.variableType === 'simple' && localVariable.input !== undefined) {
+				const parsedInput = apiFeatures.localVariableInputs
+					? presetLocalVariableInputFieldSchema.safeParse(localVariable.input)
+					: undefined
+				if (parsedInput?.success) {
+					localVariables.push({ ...localVariable, input: parsedInput.data })
+					if (!isValueValidForInput(parsedInput.data, localVariable.startupValue)) {
+						invalidStartupValues.push(localVariable.variableName)
+					}
+				} else {
+					droppedInput = true
+					const { input: _input, ...rest } = localVariable
+					localVariables.push(rest)
+				}
+			} else {
+				localVariables.push(localVariable)
+			}
+		}
+		return { localVariables, dropped, droppedInput, invalidStartupValues }
 	}
 
 	/**
@@ -228,6 +280,8 @@ export function sanitisePresetDefinitions(
 	const presetsWithDisallowedInternalIds: string[] = []
 	const presetsWithInvalidStoreResults: string[] = []
 	const presetsWithInvalidLocalVariables: string[] = []
+	const presetsWithInvalidLocalVariableInputs: string[] = []
+	const localVariableValuesInvalidForInput = new Set<string>()
 	const presetsFailedValidation: string[] = []
 
 	/**
@@ -289,9 +343,13 @@ export function sanitisePresetDefinitions(
 
 			// --- Drop local variables the module is not allowed to use ---
 			const filteredLocalVariables = dropDisallowedLocalVariables(sanitisedPreset)
-			if (filteredLocalVariables.dropped) {
+			if (filteredLocalVariables.localVariables !== sanitisedPreset.localVariables) {
 				sanitisedPreset = { ...sanitisedPreset, localVariables: filteredLocalVariables.localVariables }
-				presetsWithInvalidLocalVariables.push(presetName)
+			}
+			if (filteredLocalVariables.dropped) presetsWithInvalidLocalVariables.push(presetName)
+			if (filteredLocalVariables.droppedInput) presetsWithInvalidLocalVariableInputs.push(presetName)
+			for (const variableName of filteredLocalVariables.invalidStartupValues) {
+				localVariableValuesInvalidForInput.add(`${presetName}: ${variableName}`)
 			}
 
 			// --- Drop internal:* entries the module is not allowed to reference, and invalid storeResults ---
@@ -490,6 +548,13 @@ export function sanitisePresetDefinitions(
 				.join(', ')}`,
 		)
 	}
+	if (presetsWithInvalidLocalVariableInputs.length > 0) {
+		logger.warn(
+			`The following preset definitions have local variables with an input field which is malformed, or the module's api version is too old. The input fields have been removed: ${presetsWithInvalidLocalVariableInputs
+				.sort()
+				.join(', ')}`,
+		)
+	}
 	if (presetsWithInvalidElements.length > 0) {
 		logger.warn(
 			`The following layered preset definitions contain invalid elements: ${presetsWithInvalidElements
@@ -507,6 +572,46 @@ export function sanitisePresetDefinitions(
 
 	// Cross-reference validation between structure and presets
 	const referencedPresetIds = new Set<string>()
+
+	/** Check the simple local variables a template group sets, for a missing `input` or values it can't show */
+	function checkTemplatedVariables(group: CompanionPresetGroupTemplate<any>): {
+		withoutInput: Set<string>
+		invalidValues: Set<string>
+	} {
+		const withoutInput = new Set<string>()
+		const invalidValues = new Set<string>()
+
+		const preset = result.presets[group.presetId]
+		if (!preset) return { withoutInput, invalidValues }
+
+		const valuesByName = new Map<string, (JsonValue | undefined)[]>()
+		if (group.commonVariableValues && typeof group.commonVariableValues === 'object') {
+			for (const [name, value] of Object.entries(group.commonVariableValues)) valuesByName.set(name, [value])
+		}
+		if (typeof group.templateVariableName === 'string') {
+			const templateValues = Array.isArray(group.templateValues) ? group.templateValues.map((v) => v?.value) : []
+			valuesByName.set(group.templateVariableName, templateValues)
+		}
+
+		const variants = preset.type === 'alternatives' ? preset.variants : [preset]
+		for (const variant of variants) {
+			if (!Array.isArray(variant.localVariables)) continue
+			for (const localVariable of variant.localVariables) {
+				if (localVariable?.variableType !== 'simple') continue
+				const values = valuesByName.get(localVariable.variableName)
+				if (!values) continue
+
+				const input = localVariable.input
+				if (!input) {
+					withoutInput.add(localVariable.variableName)
+				} else if (values.some((value) => value !== undefined && !isValueValidForInput(input, value))) {
+					invalidValues.add(localVariable.variableName)
+				}
+			}
+		}
+		return { withoutInput, invalidValues }
+	}
+	const templatedVariablesWithoutInput = new Set<string>()
 
 	// Companion keys sections by id, and the definitions of a section by id, so any duplicates are lost
 	const seenSectionIds = new Set<string>()
@@ -544,6 +649,15 @@ export function sanitisePresetDefinitions(
 					}
 				} else if (def.type === 'template' && 'presetId' in def && typeof def.presetId === 'string') {
 					referencedPresetIds.add(def.presetId)
+					if (apiFeatures.localVariableInputs) {
+						const checked = checkTemplatedVariables(def)
+						for (const variableName of checked.withoutInput) {
+							templatedVariablesWithoutInput.add(`${section.id}/${def.id}: ${variableName}`)
+						}
+						for (const variableName of checked.invalidValues) {
+							localVariableValuesInvalidForInput.add(`${section.id}/${def.id}: ${variableName}`)
+						}
+					}
 				}
 			}
 		}
@@ -565,6 +679,26 @@ export function sanitisePresetDefinitions(
 		logger.warn(
 			`The following preset definition ids are used more than once within their section, only one of each will be shown: ${Array.from(
 				duplicateDefinitionIds,
+			)
+				.sort()
+				.join(', ')}`,
+		)
+	}
+
+	if (templatedVariablesWithoutInput.size > 0) {
+		logger.warn(
+			`The following preset template groups set local variables which have no input defined, these will be shown to the user as a plain text input: ${Array.from(
+				templatedVariablesWithoutInput,
+			)
+				.sort()
+				.join(', ')}`,
+		)
+	}
+
+	if (localVariableValuesInvalidForInput.size > 0) {
+		logger.warn(
+			`The following preset local variables have startup or template values which are not valid for their input: ${Array.from(
+				localVariableValuesInvalidForInput,
 			)
 				.sort()
 				.join(', ')}`,
