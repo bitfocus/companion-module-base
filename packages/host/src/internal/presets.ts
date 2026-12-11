@@ -4,7 +4,9 @@ import {
 	type CompanionPresetDefinition,
 	type CompanionPresetDefinitions,
 	type CompanionPresetGroupTemplate,
+	type CompanionPresetLocalVariableInputField,
 	type CompanionPresetSection,
+	type JsonValue,
 } from '@companion-module/base'
 import { elementSchema } from '../schema/elements.js'
 import { presetLocalVariableInputFieldSchema } from '../schema/options.js'
@@ -13,6 +15,26 @@ import type { FeedbackManager } from './feedback.js'
 import { BANNED_PROPS } from './util.js'
 
 const logger = createModuleLogger('PresetDefinitionsManager')
+
+/** Whether a value can be shown and edited by the input field of a preset local variable */
+function isValueValidForInput(input: CompanionPresetLocalVariableInputField, value: JsonValue | undefined): boolean {
+	switch (input.type) {
+		case 'textinput':
+			return typeof value === 'string'
+		case 'number':
+			return typeof value === 'number' && value >= input.min && value <= input.max
+		case 'checkbox':
+			return typeof value === 'boolean'
+		case 'colorpicker':
+			return typeof value === 'string' || typeof value === 'number'
+		case 'dropdown':
+			return input.choices.some((c) => c.id === value) || (!!input.allowCustom && typeof value === 'string')
+		case 'multidropdown':
+			return Array.isArray(value) && value.every((v) => input.choices.some((c) => c.id === v))
+		default:
+			return false
+	}
+}
 
 /** Guard against pathological nesting when recursing into building-block child groups */
 const MAX_PRESET_NESTING_DEPTH = 10
@@ -96,12 +118,14 @@ export function sanitisePresetDefinitions(
 		localVariables: typeof preset.localVariables
 		dropped: boolean
 		droppedInput: boolean
+		invalidStartupValues: string[]
 	} {
 		if (!Array.isArray(preset.localVariables))
-			return { localVariables: preset.localVariables, dropped: false, droppedInput: false }
+			return { localVariables: preset.localVariables, dropped: false, droppedInput: false, invalidStartupValues: [] }
 
 		let dropped = false
 		let droppedInput = false
+		const invalidStartupValues: string[] = []
 		const localVariables: NonNullable<typeof preset.localVariables> = []
 		for (const localVariable of preset.localVariables) {
 			if (localVariable?.variableType === 'expression') {
@@ -116,6 +140,9 @@ export function sanitisePresetDefinitions(
 					: undefined
 				if (parsedInput?.success) {
 					localVariables.push({ ...localVariable, input: parsedInput.data })
+					if (!isValueValidForInput(parsedInput.data, localVariable.startupValue)) {
+						invalidStartupValues.push(localVariable.variableName)
+					}
 				} else {
 					droppedInput = true
 					const { input: _input, ...rest } = localVariable
@@ -125,7 +152,7 @@ export function sanitisePresetDefinitions(
 				localVariables.push(localVariable)
 			}
 		}
-		return { localVariables, dropped, droppedInput }
+		return { localVariables, dropped, droppedInput, invalidStartupValues }
 	}
 
 	/**
@@ -254,6 +281,7 @@ export function sanitisePresetDefinitions(
 	const presetsWithInvalidStoreResults: string[] = []
 	const presetsWithInvalidLocalVariables: string[] = []
 	const presetsWithInvalidLocalVariableInputs: string[] = []
+	const localVariableValuesInvalidForInput = new Set<string>()
 	const presetsFailedValidation: string[] = []
 
 	/**
@@ -320,6 +348,9 @@ export function sanitisePresetDefinitions(
 			}
 			if (filteredLocalVariables.dropped) presetsWithInvalidLocalVariables.push(presetName)
 			if (filteredLocalVariables.droppedInput) presetsWithInvalidLocalVariableInputs.push(presetName)
+			for (const variableName of filteredLocalVariables.invalidStartupValues) {
+				localVariableValuesInvalidForInput.add(`${presetName}: ${variableName}`)
+			}
 
 			// --- Drop internal:* entries the module is not allowed to reference, and invalid storeResults ---
 			const filtered = dropDisallowedEntries(sanitisedPreset)
@@ -542,32 +573,43 @@ export function sanitisePresetDefinitions(
 	// Cross-reference validation between structure and presets
 	const referencedPresetIds = new Set<string>()
 
-	/** Find the simple local variables a template group sets, which have no `input` defined */
-	function findTemplatedVariablesWithoutInput(group: CompanionPresetGroupTemplate<any>): string[] {
-		const preset = result.presets[group.presetId]
-		if (!preset) return []
+	/** Check the simple local variables a template group sets, for a missing `input` or values it can't show */
+	function checkTemplatedVariables(group: CompanionPresetGroupTemplate<any>): {
+		withoutInput: Set<string>
+		invalidValues: Set<string>
+	} {
+		const withoutInput = new Set<string>()
+		const invalidValues = new Set<string>()
 
-		const variableNames = new Set<string>()
-		if (typeof group.templateVariableName === 'string') variableNames.add(group.templateVariableName)
+		const preset = result.presets[group.presetId]
+		if (!preset) return { withoutInput, invalidValues }
+
+		const valuesByName = new Map<string, (JsonValue | undefined)[]>()
 		if (group.commonVariableValues && typeof group.commonVariableValues === 'object') {
-			for (const name of Object.keys(group.commonVariableValues)) variableNames.add(name)
+			for (const [name, value] of Object.entries(group.commonVariableValues)) valuesByName.set(name, [value])
+		}
+		if (typeof group.templateVariableName === 'string') {
+			const templateValues = Array.isArray(group.templateValues) ? group.templateValues.map((v) => v?.value) : []
+			valuesByName.set(group.templateVariableName, templateValues)
 		}
 
 		const variants = preset.type === 'alternatives' ? preset.variants : [preset]
-		const missing = new Set<string>()
 		for (const variant of variants) {
 			if (!Array.isArray(variant.localVariables)) continue
 			for (const localVariable of variant.localVariables) {
-				if (
-					localVariable?.variableType === 'simple' &&
-					variableNames.has(localVariable.variableName) &&
-					!localVariable.input
-				) {
-					missing.add(localVariable.variableName)
+				if (localVariable?.variableType !== 'simple') continue
+				const values = valuesByName.get(localVariable.variableName)
+				if (!values) continue
+
+				const input = localVariable.input
+				if (!input) {
+					withoutInput.add(localVariable.variableName)
+				} else if (values.some((value) => value !== undefined && !isValueValidForInput(input, value))) {
+					invalidValues.add(localVariable.variableName)
 				}
 			}
 		}
-		return Array.from(missing)
+		return { withoutInput, invalidValues }
 	}
 	const templatedVariablesWithoutInput = new Set<string>()
 
@@ -608,8 +650,12 @@ export function sanitisePresetDefinitions(
 				} else if (def.type === 'template' && 'presetId' in def && typeof def.presetId === 'string') {
 					referencedPresetIds.add(def.presetId)
 					if (apiFeatures.localVariableInputs) {
-						for (const variableName of findTemplatedVariablesWithoutInput(def)) {
+						const checked = checkTemplatedVariables(def)
+						for (const variableName of checked.withoutInput) {
 							templatedVariablesWithoutInput.add(`${section.id}/${def.id}: ${variableName}`)
+						}
+						for (const variableName of checked.invalidValues) {
+							localVariableValuesInvalidForInput.add(`${section.id}/${def.id}: ${variableName}`)
 						}
 					}
 				}
@@ -643,6 +689,16 @@ export function sanitisePresetDefinitions(
 		logger.warn(
 			`The following preset template groups set local variables which have no input defined, these will be shown to the user as a plain text input: ${Array.from(
 				templatedVariablesWithoutInput,
+			)
+				.sort()
+				.join(', ')}`,
+		)
+	}
+
+	if (localVariableValuesInvalidForInput.size > 0) {
+		logger.warn(
+			`The following preset local variables have startup or template values which are not valid for their input: ${Array.from(
+				localVariableValuesInvalidForInput,
 			)
 				.sort()
 				.join(', ')}`,

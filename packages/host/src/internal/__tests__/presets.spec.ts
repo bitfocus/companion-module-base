@@ -7,6 +7,7 @@ import type {
 	CompanionPresetDefinition,
 	CompanionPresetDefinitions,
 	CompanionPresetGroup,
+	CompanionPresetLocalVariableInputField,
 	CompanionPresetSection,
 	CompanionSimplePresetDefinition,
 	InstanceTypes,
@@ -1374,6 +1375,122 @@ describe('validatePresetDefinitions', () => {
 				'2.2.0',
 			)
 			expect(msgs).toHaveLength(0)
+		})
+	})
+
+	describe('local variable values not valid for their input', () => {
+		const dropdown: CompanionPresetLocalVariableInputField = {
+			type: 'dropdown',
+			label: 'Channel',
+			choices: [
+				{ id: 1, label: 'One' },
+				{ id: 2, label: 'Two' },
+			],
+		}
+
+		function presetWithVariable(variable: Record<string, unknown>): CompanionPresetDefinitions<InstanceTypes> {
+			return {
+				p1: {
+					...validSimple(),
+					localVariables: [{ variableName: 'a', variableType: 'simple', ...variable } as any],
+				},
+			}
+		}
+
+		function templateStructure(group: Record<string, unknown>): CompanionPresetSection<InstanceTypes>[] {
+			return [
+				{
+					id: 's1',
+					name: 'Section',
+					definitions: [
+						{ id: 'g1', type: 'template', name: 'Group', presetId: 'p1', templateVariableName: 'a', ...group } as any,
+					],
+				},
+			]
+		}
+
+		it.each([
+			['textinput', { type: 'textinput', label: 'A' }, 'x', 1],
+			['number', { type: 'number', label: 'A', min: 0, max: 10 }, 5, 11],
+			['checkbox', { type: 'checkbox', label: 'A' }, true, 'true'],
+			['colorpicker', { type: 'colorpicker', label: 'A' }, 0xff0000, true],
+			['dropdown', dropdown, 2, '2'],
+			['dropdown with allowCustom', { ...dropdown, allowCustom: true }, 'custom', 3],
+			['multidropdown', { ...dropdown, type: 'multidropdown' }, [1, 2], 1],
+		])('checks the startup value of a %s', (_name, input, validValue, invalidValue) => {
+			expect(
+				runCapture(presetWithVariable({ input, startupValue: validValue }), {}, {}, structureFor('p1'), '2.3.0'),
+			).toHaveLength(0)
+
+			const msgs = runCapture(
+				presetWithVariable({ input, startupValue: invalidValue }),
+				{},
+				{},
+				structureFor('p1'),
+				'2.3.0',
+			)
+			expect(msgs).toHaveLength(1)
+			expect(msgs[0]).toContain('not valid for their input')
+			expect(msgs[0]).toContain('My Preset: a')
+		})
+
+		it('keeps a startup value which is not valid for the input', () => {
+			const { result } = runSanitise(
+				presetWithVariable({ input: dropdown, startupValue: 3 }),
+				{},
+				{},
+				structureFor('p1'),
+				'2.3.0',
+			)
+			const preset = result.presets['p1'] as CompanionSimplePresetDefinition<InstanceTypes>
+			expect(preset.localVariables).toEqual([
+				{ variableName: 'a', variableType: 'simple', input: dropdown, startupValue: 3 },
+			])
+		})
+
+		it('checks the template values of a template group', () => {
+			const msgs = runCapture(
+				presetWithVariable({ input: dropdown, startupValue: 1 }),
+				{},
+				{},
+				templateStructure({ templateValues: [{ value: 1 }, { value: 3 }] }),
+				'2.3.0',
+			)
+			expect(msgs).toHaveLength(1)
+			expect(msgs[0]).toContain('not valid for their input')
+			expect(msgs[0]).toContain('s1/g1: a')
+		})
+
+		it('checks the common values of a template group', () => {
+			const msgs = runCapture(
+				{
+					p1: {
+						...validSimple(),
+						localVariables: [
+							{ variableName: 'a', variableType: 'simple', startupValue: 1, input: dropdown },
+							{ variableName: 'b', variableType: 'simple', startupValue: 1, input: dropdown },
+						],
+					},
+				},
+				{},
+				{},
+				templateStructure({ templateValues: [{ value: 2 }], commonVariableValues: { b: 'nope' } }),
+				'2.3.0',
+			)
+			expect(msgs).toHaveLength(1)
+			expect(msgs[0]).toContain('s1/g1: b')
+			expect(msgs[0]).not.toContain(': a')
+		})
+
+		it('does not check values when the module api version is too old for inputs', () => {
+			const msgs = runCapture(
+				presetWithVariable({ input: dropdown, startupValue: 3 }),
+				{},
+				{},
+				templateStructure({ templateValues: [{ value: 3 }] }),
+				'2.2.0',
+			)
+			expect(msgs.some((m) => m.includes('not valid for their input'))).toBe(false)
 		})
 	})
 
