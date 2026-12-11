@@ -239,6 +239,7 @@ describe('InstanceWrapper definitions', () => {
 	function createDefinitionsInstance(
 		withUpdateMethods: boolean,
 		init?: (instance: InstanceBase<InstanceTypes>) => void,
+		destroy?: (instance: InstanceBase<InstanceTypes>) => void,
 	) {
 		// Record the order of calls to the host, to check the batching keeps things in order
 		const callOrder: string[] = []
@@ -265,7 +266,9 @@ describe('InstanceWrapper definitions', () => {
 			async init(): Promise<void> {
 				init?.(this)
 			}
-			async destroy(): Promise<void> {}
+			async destroy(): Promise<void> {
+				destroy?.(this)
+			}
 			async configUpdated(): Promise<void> {}
 			getConfigFields(): SomeCompanionConfigField[] {
 				return []
@@ -422,6 +425,39 @@ describe('InstanceWrapper definitions', () => {
 		expect(host.setVariableDefinitions).toHaveBeenCalledWith([{ id: 'v', name: 'V' }], [{ id: 'v', value: '' }])
 	})
 
+	it('definitions set during a failed init are sent before init rejects', async () => {
+		const { wrapper, host } = createDefinitionsInstance(true, (module) => {
+			module.actionDefinitions.setAll({ a: actionDef('A') })
+			throw new Error('module init failed')
+		})
+
+		const trace = vi.spyOn(console, 'trace').mockImplementation(() => {})
+		try {
+			await expect(wrapper.init(createInitMessage())).rejects.toThrow('module init failed')
+		} finally {
+			trace.mockRestore()
+		}
+
+		expect(host.setActionDefinitions).toHaveBeenCalledTimes(1)
+	})
+
+	it('definitions changed during destroy are sent before destroy resolves', async () => {
+		const { wrapper, host } = createDefinitionsInstance(
+			true,
+			(module) => {
+				module.actionDefinitions.setAll({ a: actionDef('A') })
+			},
+			(module) => {
+				module.actionDefinitions.remove(['a'])
+			},
+		)
+
+		await wrapper.init(createInitMessage())
+		await wrapper.destroy()
+
+		expect(host.updateActionDefinitions).toHaveBeenCalledWith([], ['a'])
+	})
+
 	it('composite elements can be updated incrementally, dropping invalid definitions', async () => {
 		const { host, module } = createDefinitionsInstance(true)
 
@@ -435,5 +471,23 @@ describe('InstanceWrapper definitions', () => {
 		await nextTick()
 
 		expect(host.updateCompositeElementDefinitions).toHaveBeenCalledWith({ c: element('C') }, ['b', 'a'])
+	})
+
+	it('composite elements with ids matching Object.prototype members are not confused with them', async () => {
+		const { host, module } = createDefinitionsInstance(true)
+
+		const element = (name: string) => ({ type: 'composite' as const, name, options: [], elements: [] })
+
+		module.compositeElementDefinitions.setAll({ a: element('A') })
+		await nextTick()
+
+		module.compositeElementDefinitions.set({
+			toString: { name: 'invalid' } as any,
+			valueOf: element('Value of'),
+			['__proto__']: element('Proto'),
+		})
+		await nextTick()
+
+		expect(host.updateCompositeElementDefinitions).toHaveBeenCalledWith({ valueOf: element('Value of') }, [])
 	})
 })

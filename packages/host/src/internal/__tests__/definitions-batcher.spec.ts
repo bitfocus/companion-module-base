@@ -45,7 +45,8 @@ describe('DefinitionsBatcher', () => {
 	it('coalesces multiple changes into one update', async () => {
 		const { batcher, update } = createBatcher(true)
 
-		batcher.replaceAll(new Map([['old', { name: 'Old' }]]))
+		batcher.clear()
+		batcher.set('old', { name: 'Old' })
 		batcher.flush()
 
 		batcher.set('a', { name: 'A' })
@@ -78,11 +79,12 @@ describe('DefinitionsBatcher', () => {
 		expect(setAll).toHaveBeenCalledTimes(0)
 	})
 
-	it('sends the full set after a replaceAll, even with later changes', async () => {
+	it('sends the full set after a clear, even with later changes', async () => {
 		const { batcher, setAllCalls, update } = createBatcher(true)
 
 		batcher.set('a', { name: 'A' })
-		batcher.replaceAll(new Map([['b', { name: 'B' }]]))
+		batcher.clear()
+		batcher.set('b', { name: 'B' })
 		batcher.set('c', { name: 'C' })
 
 		await nextTick()
@@ -94,7 +96,8 @@ describe('DefinitionsBatcher', () => {
 	it('falls back to sending the full set when update is not supported', async () => {
 		const { batcher, setAllCalls } = createBatcher(false)
 
-		batcher.replaceAll(new Map([['a', { name: 'A' }]]))
+		batcher.clear()
+		batcher.set('a', { name: 'A' })
 		batcher.flush()
 
 		batcher.set('b', { name: 'B' })

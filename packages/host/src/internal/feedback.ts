@@ -15,6 +15,7 @@ import {
 import type { FeedbackInstance, HostFeedbackDefinition, HostFeedbackValue } from '../context.js'
 import { DefinitionsBatcher } from './definitions-batcher.js'
 import {
+	assertValidDefinitionIds,
 	BANNED_PROPS,
 	filterDuplicateOptionIds,
 	hasAnyOldIsVisibleFunctions,
@@ -355,15 +356,12 @@ export class FeedbackManager {
 	 */
 	updateFeedbackDefinitions(feedbacks: Partial<CompanionFeedbackDefinitions>, replaceAll: boolean): void {
 		// Validate the ids before making any changes
-		for (const [feedbackId, feedback] of Object.entries(feedbacks)) {
-			if (!feedback) continue
-			if (BANNED_PROPS.has(feedbackId)) throw new Error(`Feedback id "${feedbackId}" is a reserved word`)
-			if (feedbackId.startsWith('internal:'))
-				throw new Error(`Feedback id "${feedbackId}" uses the reserved "internal:" prefix`)
-		}
+		assertValidDefinitionIds('Feedback', feedbacks)
 
-		const newHostFeedbacks = replaceAll ? new Map<string, HostFeedbackDefinition>() : null
-		if (replaceAll) this.#feedbackDefinitions.clear()
+		if (replaceAll) {
+			this.#feedbackDefinitions.clear()
+			this.#hostDefinitions.clear()
+		}
 
 		const definitionsWithSubscribeMethod: string[] = []
 		const definitionsWithOldIsVisible: string[] = []
@@ -399,11 +397,7 @@ export class FeedbackManager {
 				learnTimeout: feedback.learnTimeout,
 				showInvert: feedback.type === 'boolean' ? feedback.showInvert : false,
 			}
-			if (newHostFeedbacks) {
-				newHostFeedbacks.set(feedbackId, hostFeedback)
-			} else {
-				this.#hostDefinitions.set(feedbackId, hostFeedback)
-			}
+			this.#hostDefinitions.set(feedbackId, hostFeedback)
 
 			// Remember the definition locally
 			this.#feedbackDefinitions.set(feedbackId, feedback)
@@ -422,8 +416,6 @@ export class FeedbackManager {
 			)
 				definitionsMissingAffectedProperties.push(feedbackId)
 		}
-
-		if (newHostFeedbacks) this.#hostDefinitions.replaceAll(newHostFeedbacks)
 
 		if (definitionsWithSubscribeMethod.length > 0) {
 			this.#logger.warn(

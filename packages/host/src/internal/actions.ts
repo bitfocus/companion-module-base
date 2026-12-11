@@ -16,6 +16,7 @@ import type { ActionInstance, HostActionDefinition } from '../context.js'
 import type { ExecuteActionResult } from '../instance.js'
 import { DefinitionsBatcher } from './definitions-batcher.js'
 import {
+	assertValidDefinitionIds,
 	BANNED_PROPS,
 	filterDuplicateOptionIds,
 	hasAnyOldIsVisibleFunctions,
@@ -254,15 +255,12 @@ export class ActionManager {
 	 */
 	updateActionDefinitions(actions: Partial<CompanionActionDefinitions>, replaceAll: boolean): void {
 		// Validate the ids before making any changes
-		for (const [actionId, action] of Object.entries(actions)) {
-			if (!action) continue
-			if (BANNED_PROPS.has(actionId)) throw new Error(`Action id "${actionId}" is a reserved word`)
-			if (actionId.startsWith('internal:'))
-				throw new Error(`Action id "${actionId}" uses the reserved "internal:" prefix`)
-		}
+		assertValidDefinitionIds('Action', actions)
 
-		const newHostActions = replaceAll ? new Map<string, HostActionDefinition>() : null
-		if (replaceAll) this.#actionDefinitions.clear()
+		if (replaceAll) {
+			this.#actionDefinitions.clear()
+			this.#hostDefinitions.clear()
+		}
 
 		const definitionsWantingOptionsToMonitor: string[] = []
 		const definitionsWithOptionsToIgnore: string[] = []
@@ -299,11 +297,7 @@ export class ActionManager {
 				executionTimeout: action.executionTimeout,
 				hasLifecycleFunctions: hasSubscriptionMethods,
 			}
-			if (newHostActions) {
-				newHostActions.set(actionId, hostAction)
-			} else {
-				this.#hostDefinitions.set(actionId, hostAction)
-			}
+			this.#hostDefinitions.set(actionId, hostAction)
 
 			// Remember the definition locally
 			this.#actionDefinitions.set(actionId, action)
@@ -315,8 +309,6 @@ export class ActionManager {
 			if (hasAnyOldIsVisibleFunctions(action.options)) definitionsWithOldIsVisible.push(actionId)
 			if (hasAnyOldRequiredProperties(action.options)) definitionsWithOldRequiredProperties.push(actionId)
 		}
-
-		if (newHostActions) this.#hostDefinitions.replaceAll(newHostActions)
 
 		if (definitionsWantingOptionsToMonitor.length > 0) {
 			this.#logger.warn(

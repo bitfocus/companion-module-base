@@ -14,7 +14,7 @@ export interface DefinitionsBatcherTarget<TDefinition> {
 export class DefinitionsBatcher<TDefinition> {
 	readonly #target: DefinitionsBatcherTarget<TDefinition>
 
-	#definitions = new Map<string, TDefinition>()
+	readonly #definitions = new Map<string, TDefinition>()
 
 	#pendingReplaceAll = false
 	readonly #pendingChanges = new Map<string, TDefinition | null>()
@@ -28,9 +28,12 @@ export class DefinitionsBatcher<TDefinition> {
 		return this.#definitions
 	}
 
-	/** Replace all of the definitions */
-	replaceAll(definitions: Map<string, TDefinition>): void {
-		this.#definitions = definitions
+	/**
+	 * Remove all of the definitions, so that the next flush sends the complete set.
+	 * Any definitions `set` before the next flush are included in that complete set
+	 */
+	clear(): void {
+		this.#definitions.clear()
 
 		this.#pendingReplaceAll = true
 		this.#pendingChanges.clear()

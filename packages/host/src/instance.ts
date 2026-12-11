@@ -1,15 +1,10 @@
 import PQueue from 'p-queue'
 import {
 	createModuleLogger,
-	type CompanionGraphicsCompositeElementDefinition,
-	type CompanionGraphicsCompositeElementDefinitions,
 	type CompanionHTTPRequest,
 	type CompanionHTTPResponse,
 	type CompanionOptionValues,
 	type CompanionStaticUpgradeScript,
-	type CompanionVariableDefinition,
-	type CompanionVariableDefinitions,
-	type CompanionVariableValue,
 	type InstanceBase,
 	type InstanceConstructor,
 	type InstanceTypes,
@@ -20,8 +15,6 @@ import type { InstanceContext, SharedUdpSocketMessage } from '@companion-module/
 import type {
 	ActionInstance,
 	FeedbackInstance,
-	HostVariableDefinition,
-	HostVariableValue,
 	ModuleHostContext,
 	UpgradeActionAndFeedbackInstancesResponse,
 	UpgradeActionInstance,
@@ -29,12 +22,12 @@ import type {
 } from './context.js'
 import { ActionManager } from './internal/actions.js'
 import { getModuleApiFeatures } from './internal/api-features.js'
-import { sanitiseCompositeElementDefinitions } from './internal/composite-elements.js'
-import { DefinitionsBatcher } from './internal/definitions-batcher.js'
+import { CompositeElementManager } from './internal/composite-elements.js'
 import { FeedbackManager } from './internal/feedback.js'
 import { sanitisePresetDefinitions } from './internal/presets.js'
 import { runThroughUpgradeScripts } from './internal/upgrade.js'
-import { BANNED_PROPS, filterDuplicateOptionIds, isValidVariableId } from './internal/util.js'
+import { filterDuplicateOptionIds } from './internal/util.js'
+import { VariableManager } from './internal/variables.js'
 
 export class InstanceWrapper<TManifest extends InstanceTypes> {
 	readonly #logger = createModuleLogger('InstanceWrapper')
@@ -46,18 +39,13 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	#lastConfig: TManifest['config'] = {}
 	#lastSecrets: TManifest['secrets'] = {}
 
-	readonly #variableDefinitions = new Map<string, CompanionVariableDefinition>()
-	readonly #hostVariableDefinitions: DefinitionsBatcher<HostVariableDefinition>
-	/** Values to be sent alongside the next variable definitions update */
-	#pendingVariableDefinitionValues = new Map<string, HostVariableValue>()
-
-	readonly #compositeElementDefinitions: DefinitionsBatcher<CompanionGraphicsCompositeElementDefinition>
-
-	readonly #variableValues = new Map<string, CompanionVariableValue>()
-
 	readonly #host: ModuleHostContext<TManifest['config'], TManifest['secrets']>
 	readonly #actionManager: ActionManager
 	readonly #feedbackManager: FeedbackManager
+	readonly #variableManager: VariableManager
+	readonly #compositeElementManager: CompositeElementManager
+	/** All of the managers of definitions, in the order their pending changes should be flushed */
+	readonly #definitionManagers: ReadonlyArray<{ flushDefinitions(): void }>
 
 	readonly #instanceContext: InstanceContext<TManifest>
 	readonly #instance: InstanceBase<TManifest>
@@ -72,10 +60,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		this.#host = host
 		// this.#plugin = plugin
 
-		// Modules built against base >=2.2 have variable ids rejected when they don't match the valid pattern.
-		// Older modules only get a warning, and the value is still applied, to preserve backwards compatibility.
 		const apiFeatures = getModuleApiFeatures(moduleApiVersion)
-		const rejectInvalidVariableIds = apiFeatures.rejectInvalidVariableIds
 
 		this.#actionManager = new ActionManager(
 			(actions) => this.#host.setActionDefinitions(actions),
@@ -98,25 +83,33 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				? (changed, removedIds) => this.#host.updateFeedbackDefinitions!(changed, removedIds)
 				: undefined,
 		)
-		this.#hostVariableDefinitions = new DefinitionsBatcher({
-			setAll: (definitions) =>
-				this.#host.setVariableDefinitions(definitions.values().toArray(), this.#takePendingVariableDefinitionValues()),
-			update: this.#host.updateVariableDefinitions
-				? (changed, removedIds) =>
-						this.#host.updateVariableDefinitions!(
-							changed.values().toArray(),
-							removedIds,
-							this.#takePendingVariableDefinitionValues(),
-						)
+		this.#compositeElementManager = new CompositeElementManager(
+			(compositeElements) => this.#host.setCompositeElementDefinitions(compositeElements),
+			this.#host.updateCompositeElementDefinitions
+				? (changed, removedIds) => this.#host.updateCompositeElementDefinitions!(changed, removedIds)
 				: undefined,
-		})
-		this.#compositeElementDefinitions = new DefinitionsBatcher({
-			setAll: (definitions) => this.#host.setCompositeElementDefinitions(Object.fromEntries(definitions)),
-			update: this.#host.updateCompositeElementDefinitions
-				? (changed, removedIds) =>
-						this.#host.updateCompositeElementDefinitions!(Object.fromEntries(changed), removedIds)
+		)
+		this.#variableManager = new VariableManager(
+			(definitions, values) => this.#host.setVariableDefinitions(definitions, values),
+			this.#host.updateVariableDefinitions
+				? (changed, removedIds, values) => this.#host.updateVariableDefinitions!(changed, removedIds, values)
 				: undefined,
-		})
+			(values) => {
+				// Ensure any new definitions (and their initial values) reach the host first
+				this.#flushDefinitions()
+				this.#host.setVariableValues(values)
+			},
+			// Modules built against base >=2.2 have variable ids rejected when they don't match the valid pattern.
+			// Older modules only get a warning, and the value is still applied, to preserve backwards compatibility.
+			apiFeatures.rejectInvalidVariableIds,
+			() => !!this.#instance.instanceOptions.disableVariableValidation,
+		)
+		this.#definitionManagers = [
+			this.#actionManager,
+			this.#feedbackManager,
+			this.#compositeElementManager,
+			this.#variableManager,
+		]
 
 		this.#instanceContext = {
 			_isInstanceContext: true,
@@ -188,83 +181,24 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				this.#host.setPresetDefinitions(sanitised.structure, sanitised.presets)
 			},
 			setCompositeElementDefinitions: (compositeElements) => {
-				this.#updateCompositeElementDefinitions(compositeElements, true)
+				this.#compositeElementManager.updateDefinitions(compositeElements, true)
 			},
 			updateCompositeElementDefinitions: (compositeElements, replaceAll) => {
-				this.#updateCompositeElementDefinitions(compositeElements, replaceAll)
+				this.#compositeElementManager.updateDefinitions(compositeElements, replaceAll)
 			},
 
 			setVariableDefinitions: (variables) => {
-				this.#updateVariableDefinitions(variables, true)
+				this.#variableManager.updateVariableDefinitions(variables, true)
 			},
 			updateVariableDefinitions: (variables, replaceAll) => {
-				this.#updateVariableDefinitions(variables, replaceAll)
+				this.#variableManager.updateVariableDefinitions(variables, replaceAll)
 			},
 			setVariableValues: (values) => {
-				const hostValues: HostVariableValue[] = []
-
-				const valuesWithReservedIds: string[] = []
-				const valuesWithInvalidIds: string[] = []
-
-				for (const [variableId, value] of Object.entries(values)) {
-					if (BANNED_PROPS.has(variableId)) {
-						valuesWithReservedIds.push(variableId)
-						continue
-					}
-					if (this.#instance.instanceOptions.disableVariableValidation) {
-						if (!this.#variableDefinitions.has(variableId) && !isValidVariableId(variableId)) {
-							valuesWithInvalidIds.push(variableId)
-							// For modules built against base >=2.2 this is a hard failure and the value is dropped.
-							// Older modules only get the warning above, and the value is still applied below.
-							if (rejectInvalidVariableIds) continue
-						}
-
-						// update the cached value
-						if (value === undefined) {
-							this.#variableValues.delete(variableId)
-						} else {
-							this.#variableValues.set(variableId, value)
-						}
-
-						hostValues.push({
-							id: variableId,
-							value: value,
-						})
-					} else if (this.#variableDefinitions.has(variableId)) {
-						// update the cached value
-						this.#variableValues.set(variableId, value ?? '')
-
-						hostValues.push({
-							id: variableId,
-							value: value ?? '',
-						})
-					} else {
-						// tell companion to delete the value
-						hostValues.push({
-							id: variableId,
-							value: undefined,
-						})
-					}
-				}
-
-				if (valuesWithReservedIds.length > 0) {
-					this.#logger.warn(`Ignoring variable values with reserved ids: ${valuesWithReservedIds.sort().join(', ')}`)
-				}
-				if (valuesWithInvalidIds.length > 0) {
-					this.#logger.warn(
-						rejectInvalidVariableIds
-							? `Ignoring variable values with invalid ids: ${valuesWithInvalidIds.sort().join(', ')}`
-							: `Setting variable values with invalid ids, this will be rejected in a future version: ${valuesWithInvalidIds.sort().join(', ')}`,
-					)
-				}
-
-				// Ensure any new definitions (and their initial values) reach the host first
-				this.#flushDefinitions()
-				this.#host.setVariableValues(hostValues)
+				this.#variableManager.setVariableValues(values)
 			},
 			getVariableValue: (variableId) => {
 				// Loose type, because we can't easily do the correct type lookup
-				return this.#variableValues.get(variableId) as any
+				return this.#variableManager.getVariableValue(variableId) as any
 			},
 
 			sharedUdpSocketHandlers: new Map(),
@@ -286,127 +220,8 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	 * This must be called before sending anything to the host which could depend on the definitions
 	 */
 	#flushDefinitions(): void {
-		this.#actionManager.flushDefinitions()
-		this.#feedbackManager.flushDefinitions()
-		this.#compositeElementDefinitions.flush()
-		this.#hostVariableDefinitions.flush()
-	}
-
-	#takePendingVariableDefinitionValues(): HostVariableValue[] {
-		const values = this.#pendingVariableDefinitionValues.values().toArray()
-		this.#pendingVariableDefinitionValues = new Map()
-		return values
-	}
-
-	#updateVariableDefinitions(variables: Partial<CompanionVariableDefinitions>, replaceAll: boolean): void {
-		const validateVariables = !this.#instance.instanceOptions.disableVariableValidation
-
-		const clearValue = (variableId: string) => {
-			// Delete any local cached value
-			if (this.#variableValues.delete(variableId)) {
-				this.#pendingVariableDefinitionValues.set(variableId, { id: variableId, value: undefined })
-			}
-		}
-
-		const newHostVariables = replaceAll ? new Map<string, HostVariableDefinition>() : null
-		if (replaceAll) this.#variableDefinitions.clear()
-
-		const definitionsWithReservedIds: string[] = []
-		const definitionsWithInvalidIds: string[] = []
-
-		for (const [variableId, definition] of Object.entries(variables)) {
-			if (BANNED_PROPS.has(variableId)) {
-				definitionsWithReservedIds.push(variableId)
-				continue
-			}
-			if (!definition) {
-				if (!replaceAll && this.#variableDefinitions.delete(variableId)) {
-					this.#hostVariableDefinitions.delete(variableId)
-					if (validateVariables) clearValue(variableId)
-				}
-				continue
-			}
-			if (!isValidVariableId(variableId)) {
-				definitionsWithInvalidIds.push(variableId)
-				continue
-			}
-
-			const hostVariable: HostVariableDefinition = {
-				id: variableId,
-				name: definition.name,
-			}
-			if (newHostVariables) {
-				newHostVariables.set(variableId, hostVariable)
-			} else {
-				this.#hostVariableDefinitions.set(variableId, hostVariable)
-			}
-
-			// Remember the definition locally
-			this.#variableDefinitions.set(variableId, definition)
-			if (!this.#variableValues.has(variableId)) {
-				// Give us a local cached value of something
-				this.#variableValues.set(variableId, '')
-				this.#pendingVariableDefinitionValues.set(variableId, { id: variableId, value: '' })
-			}
-		}
-
-		if (newHostVariables) {
-			if (validateVariables) {
-				for (const id of this.#variableValues.keys()) {
-					if (!this.#variableDefinitions.has(id)) clearValue(id)
-				}
-			}
-
-			this.#hostVariableDefinitions.replaceAll(newHostVariables)
-		}
-
-		if (definitionsWithReservedIds.length > 0) {
-			this.#logger.warn(
-				`Ignoring variable definitions with reserved ids: ${definitionsWithReservedIds.sort().join(', ')}`,
-			)
-		}
-		if (definitionsWithInvalidIds.length > 0) {
-			this.#logger.warn(
-				`Ignoring variable definitions with invalid ids: ${definitionsWithInvalidIds.sort().join(', ')}`,
-			)
-		}
-	}
-
-	#updateCompositeElementDefinitions(
-		compositeElements: Partial<CompanionGraphicsCompositeElementDefinitions<any>>,
-		replaceAll: boolean,
-	): void {
-		const toSanitise: CompanionGraphicsCompositeElementDefinitions<any> = {}
-		const removedIds: string[] = []
-		for (const [id, definition] of Object.entries(compositeElements)) {
-			if (definition) {
-				toSanitise[id] = definition
-			} else {
-				removedIds.push(id)
-			}
-		}
-
-		const sanitised = sanitiseCompositeElementDefinitions(toSanitise)
-
-		if (replaceAll) {
-			const newDefinitions = new Map<string, CompanionGraphicsCompositeElementDefinition>()
-			for (const [id, definition] of Object.entries(sanitised)) {
-				if (definition) newDefinitions.set(id, definition)
-			}
-			this.#compositeElementDefinitions.replaceAll(newDefinitions)
-		} else {
-			for (const id of removedIds) {
-				this.#compositeElementDefinitions.delete(id)
-			}
-			for (const id of Object.keys(toSanitise)) {
-				const definition = sanitised[id]
-				if (definition) {
-					this.#compositeElementDefinitions.set(id, definition)
-				} else {
-					// Failed validation, so treat it as removed rather than leaving a stale definition
-					this.#compositeElementDefinitions.delete(id)
-				}
-			}
+		for (const manager of this.#definitionManagers) {
+			manager.flushDefinitions()
 		}
 	}
 
@@ -461,12 +276,12 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				await this.#instance.init(this.#lastConfig, !!msg.isFirstInit, this.#lastSecrets)
 
 				this.#initialized = true
-
-				// Ensure any definitions set during init reach the host before the init response
-				this.#flushDefinitions()
 			} catch (e) {
 				console.trace(`Init failed: ${e}`)
 				throw e
+			} finally {
+				// Ensure any definitions set during init reach the host before the init response
+				this.#flushDefinitions()
 			}
 
 			return {
@@ -487,7 +302,12 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		await this.#lifecycleQueue.add(async () => {
 			if (!this.#initialized) throw new Error('Not initialized')
 
-			await this.#instance.destroy()
+			try {
+				await this.#instance.destroy()
+			} finally {
+				// Ensure any definitions changed during destroy reach the host before the destroy response
+				this.#flushDefinitions()
+			}
 
 			this.#initialized = false
 		})
