@@ -7,6 +7,7 @@ export type {
 	CompanionCompositeElementDefinitionsApi,
 	CompanionDefinitionsApi,
 	CompanionFeedbackDefinitionsApi,
+	CompanionPresetDefinitionsApi,
 	CompanionVariableDefinitionsApi,
 } from './definitions.js'
 export * from './enums.js'

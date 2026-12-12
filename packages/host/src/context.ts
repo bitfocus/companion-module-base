@@ -49,8 +49,18 @@ export interface ModuleHostContext<TConfig, TSecrets> {
 		removedIds: string[],
 		values: HostVariableValue[],
 	) => void
-	/** The presets provided by the connection have changed */
+	/** The presets provided by the connection have changed. This is the structure and the complete set of presets */
 	setPresetDefinitions: (structure: CompanionPresetSection[], presets: CompanionPresetDefinitions) => void
+	/**
+	 * Some of the presets provided by the connection have changed.
+	 * When not provided, `setPresetDefinitions` will be called with the complete set instead
+	 * @param structure The new structure, or `null` when it is unchanged
+	 */
+	updatePresetDefinitions?: (
+		structure: CompanionPresetSection[] | null,
+		changed: CompanionPresetDefinitions,
+		removedIds: string[],
+	) => void
 	/** The composite graphics elements provided by the connection have changed. This is the complete set of elements */
 	setCompositeElementDefinitions: (compositeElements: CompanionGraphicsCompositeElementDefinitions) => void
 	/**

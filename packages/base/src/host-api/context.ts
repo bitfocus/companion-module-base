@@ -68,9 +68,20 @@ export interface InstanceContext<TManifest extends InstanceTypes> extends Instan
 	checkAllFeedbacks: () => void
 	checkFeedbacksById: (feedbackIds: string[]) => void
 
+	/** @deprecated Retained for modules built against older versions of base. Use `updatePresetDefinitions` */
 	setPresetDefinitions: (
 		structure: CompanionPresetSection<TManifest>[],
 		presets: CompanionPresetDefinitions<TManifest>,
+	) => void
+	/**
+	 * Add, replace or remove some preset definitions, and optionally replace the structure. Falsy values are removed
+	 * @param structure The new structure, or `null` to leave it unchanged
+	 * @param replaceAll Whether any presets not included should be removed
+	 */
+	updatePresetDefinitions: (
+		structure: CompanionPresetSection<TManifest>[] | null,
+		presets: CompanionPresetDefinitions<TManifest>,
+		replaceAll: boolean,
 	) => void
 	/** @deprecated Retained for modules built against older versions of base. Use `updateCompositeElementDefinitions` */
 	setCompositeElementDefinitions: (

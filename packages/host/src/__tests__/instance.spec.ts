@@ -254,6 +254,7 @@ describe('InstanceWrapper definitions', () => {
 			host.updateFeedbackDefinitions = vi.fn(() => callOrder.push('updateFeedbackDefinitions'))
 			host.updateVariableDefinitions = vi.fn(() => callOrder.push('updateVariableDefinitions'))
 			host.updateCompositeElementDefinitions = vi.fn(() => callOrder.push('updateCompositeElementDefinitions'))
+			host.updatePresetDefinitions = vi.fn(() => callOrder.push('updatePresetDefinitions'))
 		}
 
 		let module!: InstanceBase<InstanceTypes>
@@ -412,22 +413,86 @@ describe('InstanceWrapper definitions', () => {
 		expect(host.updateVariableDefinitions).toHaveBeenCalledWith([{ id: 'a', name: 'A renamed' }], [], [])
 	})
 
-	it('definitions are sent before presets which reference them', async () => {
+	const presetDef = (name: string, actionId: string) => ({
+		type: 'simple' as const,
+		name,
+		style: { text: '', size: 'auto' as const, color: 0xffffff, bgcolor: 0 },
+		feedbacks: [],
+		steps: [{ down: [{ actionId, options: {} }], up: [] }],
+	})
+
+	it('presets are validated and sent after the definitions they reference, even when set first', async () => {
 		const { host, module, callOrder } = createDefinitionsInstance(true)
 
-		module.actionDefinitions.set({ act1: actionDef('Action') })
-		module.setPresetDefinitions([], {
-			p1: {
-				type: 'simple',
-				name: 'My Preset',
-				style: { text: '', size: 'auto', color: 0xffffff, bgcolor: 0 },
-				feedbacks: [],
-				steps: [{ down: [{ actionId: 'act1', options: {} }], up: [] }],
-			},
+		module.presetDefinitions.setAll([{ id: 's1', name: 'Section', definitions: ['p1'] }], {
+			p1: presetDef('My Preset', 'act1'),
 		})
+		module.actionDefinitions.set({ act1: actionDef('Action') })
+		expect(callOrder).toEqual([])
+
+		await nextTick()
 
 		expect(callOrder).toEqual(['updateActionDefinitions', 'setPresetDefinitions'])
+		const [structure, presets] = vi.mocked(host.setPresetDefinitions).mock.calls[0]
+		expect(structure.map((s) => s.id)).toEqual(['s1'])
+		expect(Object.keys(presets)).toEqual(['p1'])
+	})
+
+	it('presets can be updated incrementally, with the structure only sent when it changed', async () => {
+		const { host, module } = createDefinitionsInstance(true)
+
+		module.actionDefinitions.setAll({ act1: actionDef('Action') })
+		module.presetDefinitions.setAll([{ id: 's1', name: 'Section', definitions: ['p1', 'p2'] }], {
+			p1: presetDef('One', 'act1'),
+			p2: presetDef('Two', 'act1'),
+		})
+		await nextTick()
 		expect(host.setPresetDefinitions).toHaveBeenCalledTimes(1)
+
+		// Changing only a preset body leaves the structure alone
+		module.presetDefinitions.set({ p1: presetDef('One again', 'act1') })
+		await nextTick()
+		expect(host.updatePresetDefinitions).toHaveBeenCalledTimes(1)
+		let [structure, changed, removedIds] = vi.mocked(host.updatePresetDefinitions!).mock.calls[0]
+		expect(structure).toBeNull()
+		expect(Object.keys(changed)).toEqual(['p1'])
+		expect(removedIds).toEqual([])
+
+		// Removing a preset and updating the structure are batched together
+		module.presetDefinitions.remove(['p2'])
+		module.presetDefinitions.setStructure([{ id: 's1', name: 'Section', definitions: ['p1'] }])
+		await nextTick()
+		expect(host.updatePresetDefinitions).toHaveBeenCalledTimes(2)
+		;[structure, changed, removedIds] = vi.mocked(host.updatePresetDefinitions!).mock.calls[1]
+		expect(structure?.map((s) => s.definitions)).toEqual([['p1']])
+		expect(changed).toEqual({})
+		expect(removedIds).toEqual(['p2'])
+
+		// A structure only change still sends an update
+		module.presetDefinitions.setStructure([{ id: 's2', name: 'Renamed', definitions: ['p1'] }])
+		await nextTick()
+		expect(host.updatePresetDefinitions).toHaveBeenCalledTimes(3)
+		;[structure, changed, removedIds] = vi.mocked(host.updatePresetDefinitions!).mock.calls[2]
+		expect(structure?.map((s) => s.id)).toEqual(['s2'])
+		expect(changed).toEqual({})
+		expect(removedIds).toEqual([])
+	})
+
+	it('a preset which no longer validates is removed from the host', async () => {
+		const { host, module } = createDefinitionsInstance(true)
+
+		module.actionDefinitions.setAll({ act1: actionDef('Action') })
+		module.presetDefinitions.setAll([{ id: 's1', name: 'Section', definitions: ['p1'] }], {
+			p1: presetDef('One', 'act1'),
+		})
+		await nextTick()
+
+		module.presetDefinitions.set({ p1: { type: 'simple', name: 'Broken' } as any })
+		await nextTick()
+
+		const [, changed, removedIds] = vi.mocked(host.updatePresetDefinitions!).mock.calls[0]
+		expect(changed).toEqual({})
+		expect(removedIds).toEqual(['p1'])
 	})
 
 	it('definitions set during init are sent before init resolves', async () => {

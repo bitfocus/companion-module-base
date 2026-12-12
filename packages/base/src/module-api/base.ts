@@ -12,9 +12,11 @@ import type {
 import type { SomeCompanionConfigField } from './config.js'
 import {
 	CompanionDefinitionsApiImpl,
+	CompanionPresetDefinitionsApiImpl,
 	type CompanionActionDefinitionsApi,
 	type CompanionCompositeElementDefinitionsApi,
 	type CompanionFeedbackDefinitionsApi,
+	type CompanionPresetDefinitionsApi,
 	type CompanionVariableDefinitionsApi,
 } from './definitions.js'
 import type { InstanceStatus } from './enums.js'
@@ -83,6 +85,7 @@ export abstract class InstanceBase<TManifest extends InstanceTypes = InstanceTyp
 	readonly #feedbackDefinitionsApi: CompanionFeedbackDefinitionsApi<TManifest>
 	readonly #variableDefinitionsApi: CompanionVariableDefinitionsApi<TManifest>
 	readonly #compositeElementDefinitionsApi: CompanionCompositeElementDefinitionsApi<TManifest>
+	readonly #presetDefinitionsApi: CompanionPresetDefinitionsApi<TManifest>
 
 	/**
 	 * Manage the action definitions for this instance
@@ -100,6 +103,10 @@ export abstract class InstanceBase<TManifest extends InstanceTypes = InstanceTyp
 	 * Manage the composite graphics element definitions for this instance
 	 */
 	readonly compositeElementDefinitions: CompanionCompositeElementDefinitionsApi<TManifest>
+	/**
+	 * Manage the preset definitions for this instance
+	 */
+	readonly presetDefinitions: CompanionPresetDefinitionsApi<TManifest>
 
 	public get id(): string {
 		return this.#context.id
@@ -149,12 +156,17 @@ export abstract class InstanceBase<TManifest extends InstanceTypes = InstanceTyp
 			CompanionGraphicsCompositeElementDefinitions<TManifest['compositeElements']>
 		>((compositeElements, replaceAll) => this.#context.updateCompositeElementDefinitions(compositeElements, replaceAll))
 
+		this.#presetDefinitionsApi = new CompanionPresetDefinitionsApiImpl<TManifest>((structure, presets, replaceAll) =>
+			this.#context.updatePresetDefinitions(structure, presets, replaceAll),
+		)
+
 		// Note: The deprecated set*Definitions methods use the private copies of these,
 		// so that they keep working if a module has assigned its own value to one of these properties
 		this.actionDefinitions = this.#actionDefinitionsApi
 		this.feedbackDefinitions = this.#feedbackDefinitionsApi
 		this.variableDefinitions = this.#variableDefinitionsApi
 		this.compositeElementDefinitions = this.#compositeElementDefinitionsApi
+		this.presetDefinitions = this.#presetDefinitionsApi
 
 		this.#options = {
 			disableVariableValidation: false,
@@ -236,12 +248,13 @@ export abstract class InstanceBase<TManifest extends InstanceTypes = InstanceTyp
 	 * Set the preset definitions for this instance
 	 * @param structure The structure of the preset sections
 	 * @param presets The unstructured preset definitions
+	 * @deprecated Use `this.presetDefinitions.setAll(structure, presets)` instead, or `this.presetDefinitions.set(...)` to update only some
 	 */
 	setPresetDefinitions(
 		structure: CompanionPresetSection<TManifest>[],
 		presets: CompanionPresetDefinitions<TManifest>,
 	): void {
-		this.#context.setPresetDefinitions(structure, presets)
+		this.#presetDefinitionsApi.setAll(structure, presets)
 	}
 
 	/**

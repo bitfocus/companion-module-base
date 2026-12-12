@@ -122,4 +122,26 @@ describe('DefinitionsBatcher', () => {
 
 		expect(update).toHaveBeenCalledTimes(1)
 	})
+
+	it('markChanged sends an empty update when nothing else changed', async () => {
+		const { batcher, setAll, update } = createBatcher(true)
+
+		batcher.markChanged()
+		await nextTick()
+
+		expect(update).toHaveBeenCalledTimes(1)
+		expect(update).toHaveBeenCalledWith(new Map(), [])
+		expect(setAll).toHaveBeenCalledTimes(0)
+	})
+
+	it('markChanged sends the full set when update is not supported', async () => {
+		const { batcher, setAllCalls } = createBatcher(false)
+
+		batcher.set('a', { name: 'A' })
+		batcher.flush()
+		batcher.markChanged()
+		await nextTick()
+
+		expect(setAllCalls).toEqual([{ a: { name: 'A' } }, { a: { name: 'A' } }])
+	})
 })

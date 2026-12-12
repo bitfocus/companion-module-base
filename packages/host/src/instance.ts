@@ -24,7 +24,7 @@ import { ActionManager } from './internal/actions.js'
 import { getModuleApiFeatures } from './internal/api-features.js'
 import { CompositeElementManager } from './internal/composite-elements.js'
 import { FeedbackManager } from './internal/feedback.js'
-import { sanitisePresetDefinitions } from './internal/presets.js'
+import { PresetManager } from './internal/presets.js'
 import { runThroughUpgradeScripts } from './internal/upgrade.js'
 import { filterDuplicateOptionIds } from './internal/util.js'
 import { VariableManager } from './internal/variables.js'
@@ -44,6 +44,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	readonly #feedbackManager: FeedbackManager
 	readonly #variableManager: VariableManager
 	readonly #compositeElementManager: CompositeElementManager
+	readonly #presetManager: PresetManager
 	/** All of the managers of definitions, in the order their pending changes should be flushed */
 	readonly #definitionManagers: ReadonlyArray<{ flushDefinitions(): void }>
 
@@ -104,11 +105,27 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			apiFeatures.rejectInvalidVariableIds,
 			() => !!this.#instance.instanceOptions.disableVariableValidation,
 		)
+		this.#presetManager = new PresetManager(
+			this.#actionManager,
+			this.#feedbackManager,
+			apiFeatures.presets,
+			() => {
+				// Presets reference these, so they must reach the host first
+				this.#actionManager.flushDefinitions()
+				this.#feedbackManager.flushDefinitions()
+				this.#compositeElementManager.flushDefinitions()
+			},
+			(structure, presets) => this.#host.setPresetDefinitions(structure, presets),
+			this.#host.updatePresetDefinitions
+				? (structure, changed, removedIds) => this.#host.updatePresetDefinitions!(structure, changed, removedIds)
+				: undefined,
+		)
 		this.#definitionManagers = [
 			this.#actionManager,
 			this.#feedbackManager,
 			this.#compositeElementManager,
 			this.#variableManager,
+			this.#presetManager,
 		]
 
 		this.#instanceContext = {
@@ -169,16 +186,10 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			},
 
 			setPresetDefinitions: (structure, presets) => {
-				const sanitised = sanitisePresetDefinitions(
-					this.#actionManager,
-					this.#feedbackManager,
-					structure,
-					presets,
-					apiFeatures.presets,
-				)
-				// Ensure the definitions the presets reference reach the host first
-				this.#flushDefinitions()
-				this.#host.setPresetDefinitions(sanitised.structure, sanitised.presets)
+				this.#presetManager.updateDefinitions(structure, presets, true)
+			},
+			updatePresetDefinitions: (structure, presets, replaceAll) => {
+				this.#presetManager.updateDefinitions(structure, presets, replaceAll)
 			},
 			setCompositeElementDefinitions: (compositeElements) => {
 				this.#compositeElementManager.updateDefinitions(compositeElements, true)

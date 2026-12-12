@@ -17,6 +17,7 @@ export class DefinitionsBatcher<TDefinition> {
 	readonly #definitions = new Map<string, TDefinition>()
 
 	#pendingReplaceAll = false
+	#pendingForced = false
 	readonly #pendingChanges = new Map<string, TDefinition | null>()
 	#flushImmediate: NodeJS.Immediate | undefined
 
@@ -56,6 +57,15 @@ export class DefinitionsBatcher<TDefinition> {
 		this.#scheduleFlush()
 	}
 
+	/**
+	 * Ensure the target is called on the next flush, even if no definitions have changed.
+	 * For when something sent alongside the definitions has changed
+	 */
+	markChanged(): void {
+		this.#pendingForced = true
+		this.#scheduleFlush()
+	}
+
 	/** Send any pending changes to the host immediately */
 	flush(): void {
 		if (this.#flushImmediate) {
@@ -63,15 +73,18 @@ export class DefinitionsBatcher<TDefinition> {
 			this.#flushImmediate = undefined
 		}
 
+		const forced = this.#pendingForced
+		this.#pendingForced = false
+
 		if (this.#pendingReplaceAll || !this.#target.update) {
-			if (!this.#pendingReplaceAll && this.#pendingChanges.size === 0) return
+			if (!this.#pendingReplaceAll && !forced && this.#pendingChanges.size === 0) return
 
 			this.#pendingReplaceAll = false
 			this.#pendingChanges.clear()
 
 			this.#target.setAll(this.#definitions)
 		} else {
-			if (this.#pendingChanges.size === 0) return
+			if (!forced && this.#pendingChanges.size === 0) return
 
 			const changed = new Map<string, TDefinition>()
 			const removedIds: string[] = []
