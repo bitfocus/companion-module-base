@@ -26,7 +26,6 @@ declare const looseVariables: CompanionVariableDefinitionsApi
 export function check(): void {
 	// set accepts a partial
 	actions.set({ first: { name: 'First', options: [], callback: () => {} } })
-	actions.set({ second: undefined })
 	variables.set({ varA: { name: 'A' } })
 
 	// setAll requires every key

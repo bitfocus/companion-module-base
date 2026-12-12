@@ -291,7 +291,8 @@ describe('InstanceWrapper definitions', () => {
 		expect(vi.mocked(host.setActionDefinitions).mock.calls[0][0].map((d) => d.id)).toEqual(['a', 'b'])
 
 		module.actionDefinitions.set({ c: actionDef('C') })
-		module.actionDefinitions.set({ a: actionDef('A2'), b: undefined })
+		module.actionDefinitions.set({ a: actionDef('A2') })
+		module.actionDefinitions.remove(['b'])
 		module.actionDefinitions.remove(['c'])
 		module.actionDefinitions.set({ d: actionDef('D') })
 		expect(host.updateActionDefinitions).toHaveBeenCalledTimes(0)
@@ -306,6 +307,22 @@ describe('InstanceWrapper definitions', () => {
 			['d', 'D'],
 		])
 		expect(removedIds).toEqual(['c', 'b'])
+	})
+
+	it('set ignores falsy entries instead of removing them', async () => {
+		const { host, module } = createDefinitionsInstance(true)
+
+		module.actionDefinitions.setAll({ a: actionDef('A'), b: actionDef('B') })
+		await nextTick()
+
+		module.actionDefinitions.set({ a: undefined, c: actionDef('C') })
+		module.actionDefinitions.set({ b: undefined })
+		await nextTick()
+
+		expect(host.updateActionDefinitions).toHaveBeenCalledTimes(1)
+		const [changed, removedIds] = vi.mocked(host.updateActionDefinitions!).mock.calls[0]
+		expect(changed.map((d) => d.id)).toEqual(['c'])
+		expect(removedIds).toEqual([])
 	})
 
 	it('falls back to sending the full set when the host has no incremental methods', async () => {
@@ -467,7 +484,8 @@ describe('InstanceWrapper definitions', () => {
 		await nextTick()
 		expect(host.setCompositeElementDefinitions).toHaveBeenCalledWith({ a: element('A'), b: element('B') })
 
-		module.compositeElementDefinitions.set({ a: { name: 'invalid' } as any, b: undefined, c: element('C') })
+		module.compositeElementDefinitions.remove(['b'])
+		module.compositeElementDefinitions.set({ a: { name: 'invalid' } as any, c: element('C') })
 		await nextTick()
 
 		expect(host.updateCompositeElementDefinitions).toHaveBeenCalledWith({ c: element('C') }, ['b', 'a'])

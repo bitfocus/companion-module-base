@@ -20,7 +20,7 @@ export interface CompanionDefinitionsApi<TDefinitions extends object> {
 
 	/**
 	 * Add or replace some definitions, leaving any others untouched.
-	 * A definition with a falsy value (eg `undefined`) will be removed.
+	 * Entries with a falsy value (eg `undefined`) are ignored, use `remove` to remove definitions.
 	 * @param definitions The definitions to add or replace
 	 */
 	set(definitions: Partial<TDefinitions>): void
@@ -74,7 +74,16 @@ export class CompanionDefinitionsApiImpl<TDefinitions extends object> implements
 	}
 
 	set(definitions: Partial<TDefinitions>): void {
-		this.#update(definitions, false)
+		const filtered: Partial<Record<string, unknown>> = {}
+		let any = false
+		for (const [id, definition] of Object.entries(definitions)) {
+			if (!definition) continue
+			filtered[id] = definition
+			any = true
+		}
+		if (!any) return
+
+		this.#update(filtered as Partial<TDefinitions>, false)
 	}
 
 	remove(ids: StringKeys<TDefinitions>[]): void {
