@@ -6,11 +6,13 @@ import {
 	type CompanionPresetGroupTemplate,
 	type CompanionPresetLocalVariableInputField,
 	type CompanionPresetSection,
+	type CompanionSomePresetDefinition,
 	type JsonValue,
 } from '@companion-module/base'
 import { elementSchema } from '../schema/elements.js'
 import { presetLocalVariableInputFieldSchema } from '../schema/options.js'
 import type { ActionManager } from './actions.js'
+import { DefinitionsBatcher } from './definitions-batcher.js'
 import type { FeedbackManager } from './feedback.js'
 import { BANNED_PROPS } from './util.js'
 
@@ -88,6 +90,9 @@ export interface PresetApiFeatures {
 	internalIds: ReadonlySet<string>
 }
 
+/**
+ * Validate and sanitise a complete set of preset definitions, and their structure
+ */
 export function sanitisePresetDefinitions(
 	actionsManager: ActionManager,
 	feedbacksManager: FeedbackManager,
@@ -98,11 +103,32 @@ export function sanitisePresetDefinitions(
 	structure: CompanionPresetSection<any>[]
 	presets: CompanionPresetDefinitions<any>
 } {
+	const sanitisedPresets = sanitisePresetBodies(actionsManager, feedbacksManager, presets, apiFeatures)
+
+	const presetIds = new Set<string>()
+	for (const [id, preset] of Object.entries(presets)) {
+		if (preset) presetIds.add(id)
+	}
+
+	return {
+		structure: checkPresetStructure(structure, presetIds, sanitisedPresets, apiFeatures),
+		presets: sanitisedPresets,
+	}
+}
+
+/**
+ * Validate and sanitise some preset definitions, independently of the structure.
+ * Any presets which fail validation are omitted from the result
+ */
+export function sanitisePresetBodies(
+	actionsManager: ActionManager,
+	feedbacksManager: FeedbackManager,
+	presets: Partial<CompanionPresetDefinitions<any>>,
+	apiFeatures: PresetApiFeatures,
+): CompanionPresetDefinitions<any> {
 	const result: {
-		structure: CompanionPresetSection<any>[]
 		presets: CompanionPresetDefinitions<any>
 	} = {
-		structure: [],
 		presets: {},
 	}
 
@@ -570,6 +596,39 @@ export function sanitisePresetDefinitions(
 		)
 	}
 
+	if (localVariableValuesInvalidForInput.size > 0) {
+		logger.warn(
+			`The following preset local variables have startup or template values which are not valid for their input: ${Array.from(
+				localVariableValuesInvalidForInput,
+			)
+				.sort()
+				.join(', ')}`,
+		)
+	}
+
+	return result.presets
+}
+
+/**
+ * Validate the structure of the presets, against the presets it references
+ * @param presetIds The ids of all the presets the module has defined, including any which failed validation
+ * @param presets The sanitised presets
+ */
+export function checkPresetStructure(
+	structure: CompanionPresetSection<any>[],
+	presetIds: ReadonlySet<string>,
+	presets: Readonly<CompanionPresetDefinitions<any>>,
+	apiFeatures: PresetApiFeatures,
+): CompanionPresetSection<any>[] {
+	const result: {
+		structure: CompanionPresetSection<any>[]
+		presets: Readonly<CompanionPresetDefinitions<any>>
+	} = {
+		structure: [],
+		presets,
+	}
+	const localVariableValuesInvalidForInput = new Set<string>()
+
 	// Cross-reference validation between structure and presets
 	const referencedPresetIds = new Set<string>()
 
@@ -707,8 +766,7 @@ export function sanitisePresetDefinitions(
 
 	// Check for presets not referenced by structure
 	const presetsNotReferenced: string[] = []
-	for (const [presetId, preset] of Object.entries(presets)) {
-		if (!preset) continue
+	for (const presetId of presetIds) {
 		if (!referencedPresetIds.has(presetId)) {
 			presetsNotReferenced.push(presetId)
 		}
@@ -717,7 +775,7 @@ export function sanitisePresetDefinitions(
 	// Check for missing presets referenced by structure
 	const referencedMissing: string[] = []
 	for (const presetId of referencedPresetIds) {
-		if (!presets[presetId]) {
+		if (!presetIds.has(presetId)) {
 			referencedMissing.push(presetId)
 		}
 	}
@@ -738,5 +796,137 @@ export function sanitisePresetDefinitions(
 		)
 	}
 
-	return result
+	return result.structure
+}
+
+export class PresetManager {
+	readonly #actionManager: ActionManager
+	readonly #feedbackManager: FeedbackManager
+	readonly #apiFeatures: PresetApiFeatures
+	readonly #flushDependencies: () => void
+
+	/** The presets as provided by the module, these get sanitised when they are sent to the host */
+	readonly #rawPresets: DefinitionsBatcher<CompanionSomePresetDefinition>
+	/** The sanitised presets which the host currently has */
+	#sanitisedPresets = new Map<string, CompanionSomePresetDefinition>()
+
+	#structure: CompanionPresetSection<any>[] = []
+	#structureChanged = false
+
+	/**
+	 * @param flushDependencies Flush any pending definitions which the presets reference, so that they reach the host first
+	 */
+	constructor(
+		actionManager: ActionManager,
+		feedbackManager: FeedbackManager,
+		apiFeatures: PresetApiFeatures,
+		flushDependencies: () => void,
+		setPresetDefinitions: (structure: CompanionPresetSection<any>[], presets: CompanionPresetDefinitions<any>) => void,
+		updatePresetDefinitions:
+			| ((
+					structure: CompanionPresetSection<any>[] | null,
+					changed: CompanionPresetDefinitions<any>,
+					removedIds: string[],
+			  ) => void)
+			| undefined,
+	) {
+		this.#actionManager = actionManager
+		this.#feedbackManager = feedbackManager
+		this.#apiFeatures = apiFeatures
+		this.#flushDependencies = flushDependencies
+
+		this.#rawPresets = new DefinitionsBatcher({
+			setAll: (rawPresets) => {
+				this.#flushDependencies()
+
+				const sanitised = this.#sanitise(rawPresets)
+				this.#sanitisedPresets = new Map()
+				for (const [id, preset] of Object.entries(sanitised)) {
+					if (preset) this.#sanitisedPresets.set(id, preset)
+				}
+
+				setPresetDefinitions(this.#takeStructure(), sanitised)
+			},
+			update: updatePresetDefinitions
+				? (changedRaw, removedIds) => {
+						this.#flushDependencies()
+
+						const sanitised = this.#sanitise(changedRaw)
+
+						const changed: CompanionPresetDefinitions<any> = {}
+						const removed = [...removedIds]
+						for (const id of removedIds) {
+							this.#sanitisedPresets.delete(id)
+						}
+						for (const id of changedRaw.keys()) {
+							const preset = Object.hasOwn(sanitised, id) ? sanitised[id] : undefined
+							if (preset) {
+								this.#sanitisedPresets.set(id, preset)
+								changed[id] = preset
+							} else if (this.#sanitisedPresets.delete(id)) {
+								// Failed validation, so remove the previous version rather than leaving it stale
+								removed.push(id)
+							}
+						}
+
+						const structureChanged = this.#structureChanged
+						const structure = this.#takeStructure()
+						updatePresetDefinitions(structureChanged ? structure : null, changed, removed)
+					}
+				: undefined,
+		})
+	}
+
+	/** Send any pending definition changes to the host immediately */
+	flushDefinitions(): void {
+		this.#rawPresets.flush()
+	}
+
+	/**
+	 * Add, replace or remove some presets, and optionally replace the structure. Falsy values are removed
+	 * @param structure The new structure, or `null` to leave it unchanged
+	 * @param replaceAll Whether any presets not included should be removed
+	 */
+	updateDefinitions(
+		structure: CompanionPresetSection<any>[] | null,
+		presets: Partial<CompanionPresetDefinitions<any>>,
+		replaceAll: boolean,
+	): void {
+		if (replaceAll) this.#rawPresets.clear()
+
+		for (const [id, preset] of Object.entries(presets)) {
+			if (preset) {
+				this.#rawPresets.set(id, preset)
+			} else if (!replaceAll) {
+				this.#rawPresets.delete(id)
+			}
+		}
+
+		if (structure) {
+			this.#structure = Array.isArray(structure) ? structure : []
+			this.#structureChanged = true
+			this.#rawPresets.markChanged()
+		}
+	}
+
+	#sanitise(rawPresets: ReadonlyMap<string, CompanionSomePresetDefinition>): CompanionPresetDefinitions<any> {
+		return sanitisePresetBodies(
+			this.#actionManager,
+			this.#feedbackManager,
+			Object.fromEntries(rawPresets),
+			this.#apiFeatures,
+		)
+	}
+
+	/** Validate the structure against the current presets, and clear the changed flag */
+	#takeStructure(): CompanionPresetSection<any>[] {
+		this.#structureChanged = false
+
+		return checkPresetStructure(
+			this.#structure,
+			new Set(this.#rawPresets.definitions.keys()),
+			Object.fromEntries(this.#sanitisedPresets),
+			this.#apiFeatures,
+		)
+	}
 }
