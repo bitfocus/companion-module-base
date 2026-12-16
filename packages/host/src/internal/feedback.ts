@@ -13,7 +13,9 @@ import {
 	type JsonValue,
 } from '@companion-module/base'
 import type { FeedbackInstance, HostFeedbackDefinition, HostFeedbackValue } from '../context.js'
+import { DefinitionsBatcher } from './definitions-batcher.js'
 import {
+	assertValidDefinitionIds,
 	BANNED_PROPS,
 	filterDuplicateOptionIds,
 	hasAnyOldIsVisibleFunctions,
@@ -58,7 +60,7 @@ export interface FeedbackApiFeatures {
 export class FeedbackManager {
 	readonly #logger = createModuleLogger('FeedbackManager')
 
-	readonly #setFeedbackDefinitions: (feedbacks: HostFeedbackDefinition[]) => void
+	readonly #hostDefinitions: DefinitionsBatcher<HostFeedbackDefinition>
 	readonly #updateFeedbackValues: (values: HostFeedbackValue[]) => void
 	readonly #apiFeatures: FeedbackApiFeatures
 
@@ -74,8 +76,14 @@ export class FeedbackManager {
 		setFeedbackDefinitions: (feedbacks: HostFeedbackDefinition[]) => void,
 		updateFeedbackValues: (values: HostFeedbackValue[]) => void,
 		apiFeatures: FeedbackApiFeatures,
+		updateFeedbackDefinitions?: (changed: HostFeedbackDefinition[], removedIds: string[]) => void,
 	) {
-		this.#setFeedbackDefinitions = setFeedbackDefinitions
+		this.#hostDefinitions = new DefinitionsBatcher({
+			setAll: (feedbacks) => setFeedbackDefinitions(feedbacks.values().toArray()),
+			update: updateFeedbackDefinitions
+				? (changed, removedIds) => updateFeedbackDefinitions(changed.values().toArray(), removedIds)
+				: undefined,
+		})
 		this.#updateFeedbackValues = updateFeedbackValues
 		this.#apiFeatures = apiFeatures
 	}
@@ -337,10 +345,23 @@ export class FeedbackManager {
 		},
 	)
 
-	setFeedbackDefinitions(feedbacks: CompanionFeedbackDefinitions): void {
-		const hostFeedbacks: HostFeedbackDefinition[] = []
+	/** Send any pending definition changes to the host immediately */
+	flushDefinitions(): void {
+		this.#hostDefinitions.flush()
+	}
 
-		this.#feedbackDefinitions.clear()
+	/**
+	 * Add, replace or remove some feedback definitions. Falsy values are removed
+	 * @param replaceAll Whether any definitions not included should be removed
+	 */
+	updateFeedbackDefinitions(feedbacks: Partial<CompanionFeedbackDefinitions>, replaceAll: boolean): void {
+		// Validate the ids before making any changes
+		assertValidDefinitionIds('Feedback', feedbacks)
+
+		if (replaceAll) {
+			this.#feedbackDefinitions.clear()
+			this.#hostDefinitions.clear()
+		}
 
 		const definitionsWithSubscribeMethod: string[] = []
 		const definitionsWithOldIsVisible: string[] = []
@@ -350,17 +371,20 @@ export class FeedbackManager {
 		const definitionsWithDuplicateOptionIds: string[] = []
 
 		for (const [feedbackId, feedback] of Object.entries(feedbacks)) {
-			if (!feedback) continue
-			if (BANNED_PROPS.has(feedbackId)) throw new Error(`Feedback id "${feedbackId}" is a reserved word`)
-			if (feedbackId.startsWith('internal:'))
-				throw new Error(`Feedback id "${feedbackId}" uses the reserved "internal:" prefix`)
+			if (!feedback) {
+				if (!replaceAll) {
+					this.#feedbackDefinitions.delete(feedbackId)
+					this.#hostDefinitions.delete(feedbackId)
+				}
+				continue
+			}
 
 			// Remove any options which reuse the same id, keeping only the first usage of each
 			const { options: filteredOptions, duplicateIds } = filterDuplicateOptionIds(feedback.options ?? [])
 			if (duplicateIds.length > 0)
 				definitionsWithDuplicateOptionIds.push(`${feedbackId} (${duplicateIds.sort().join(', ')})`)
 
-			hostFeedbacks.push({
+			const hostFeedback: HostFeedbackDefinition = {
 				id: feedbackId,
 				name: feedback.name,
 				sortName: feedback.sortName,
@@ -372,7 +396,8 @@ export class FeedbackManager {
 				hasLearn: !!feedback.learn,
 				learnTimeout: feedback.learnTimeout,
 				showInvert: feedback.type === 'boolean' ? feedback.showInvert : false,
-			})
+			}
+			this.#hostDefinitions.set(feedbackId, hostFeedback)
 
 			// Remember the definition locally
 			this.#feedbackDefinitions.set(feedbackId, feedback)
@@ -391,8 +416,6 @@ export class FeedbackManager {
 			)
 				definitionsMissingAffectedProperties.push(feedbackId)
 		}
-
-		this.#setFeedbackDefinitions(hostFeedbacks)
 
 		if (definitionsWithSubscribeMethod.length > 0) {
 			this.#logger.warn(

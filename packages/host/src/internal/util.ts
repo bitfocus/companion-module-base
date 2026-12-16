@@ -19,6 +19,18 @@ export const BANNED_PROPS = new Set([
 	'__lookupSetter__',
 ])
 
+/**
+ * Ensure none of the provided definition ids are reserved, throwing if any are.
+ * Entries with a falsy definition are being removed, so are not checked
+ */
+export function assertValidDefinitionIds(kind: string, definitions: Record<string, unknown>): void {
+	for (const [id, definition] of Object.entries(definitions)) {
+		if (!definition) continue
+		if (BANNED_PROPS.has(id)) throw new Error(`${kind} id "${id}" is a reserved word`)
+		if (id.startsWith('internal:')) throw new Error(`${kind} id "${id}" uses the reserved "internal:" prefix`)
+	}
+}
+
 export function hasAnyOldIsVisibleFunctions(
 	options: (SomeCompanionActionInputField | SomeCompanionFeedbackInputField)[] | undefined,
 ): boolean {
