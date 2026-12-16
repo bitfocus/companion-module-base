@@ -38,7 +38,7 @@
 		"lib"
 	],
 	"dependencies": {
-		"colord": "^2.13.0",
+		"colord": "^2.14.1",
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
