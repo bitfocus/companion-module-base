@@ -9,6 +9,9 @@ import type { HostConfigPanelUpdate } from '../context.js'
 /** How long updates are collected before being sent to the host, to bound the rate when a discovery floods in */
 export const CONFIG_PANEL_FLUSH_INTERVAL = 100
 
+/** An update this long after the session was aborted suggests the module didn't clean up after it */
+export const CONFIG_PANEL_LEAK_THRESHOLD = 10000
+
 type ConfigPanelHandler = (ctx: CompanionConfigPanelContext<any>) => void | Promise<void>
 
 interface ConfigPanelSession {
@@ -17,6 +20,10 @@ interface ConfigPanelSession {
 	readonly pendingChoices: Map<string, DropdownChoice[]>
 	readonly pendingText: Map<string, string>
 	flushTimer: NodeJS.Timeout | null
+	/** When the session was aborted, or null while it is running */
+	abortedAt: number | null
+	/** Whether a leak has been reported, so that it is only reported once */
+	leakReported: boolean
 }
 
 /**
@@ -51,13 +58,15 @@ export class ConfigPanelSessionRunner {
 			pendingChoices: new Map(),
 			pendingText: new Map(),
 			flushTimer: null,
+			abortedAt: null,
+			leakReported: false,
 		}
 		this.#session = session
 
 		const ctx: CompanionConfigPanelContext<any> = {
 			signal: session.controller.signal,
 			updateChoices: (fieldId, choices) => {
-				if (session.controller.signal.aborted) return
+				if (this.#isEnded(session, 'updateChoices')) return
 
 				const field = this.#fields.get(fieldId)
 				if (!field || (field.type !== 'dropdown' && field.type !== 'multidropdown') || !field.dynamicChoices) {
@@ -73,7 +82,7 @@ export class ConfigPanelSessionRunner {
 				this.#scheduleFlush(session)
 			},
 			updateText: (fieldId, text) => {
-				if (session.controller.signal.aborted) return
+				if (this.#isEnded(session, 'updateText')) return
 
 				const field = this.#fields.get(fieldId)
 				if (field?.type !== 'static-text') {
@@ -112,7 +121,25 @@ export class ConfigPanelSessionRunner {
 		this.#session = null
 
 		if (session.flushTimer) clearTimeout(session.flushTimer)
+		session.abortedAt = Date.now()
 		session.controller.abort()
+	}
+
+	/**
+	 * Whether the session has ended, so calls for it must be ignored. A call long after it ended is reported once, as
+	 * it suggests the module is still running whatever it started for the session
+	 */
+	#isEnded(session: ConfigPanelSession, method: string): boolean {
+		if (session.abortedAt === null) return false
+
+		const sinceAbort = Date.now() - session.abortedAt
+		if (sinceAbort > CONFIG_PANEL_LEAK_THRESHOLD && !session.leakReported) {
+			session.leakReported = true
+			this.#logger.warn(
+				`${method} was called ${Math.round(sinceAbort / 1000)}s after the config panel closed. handleConfigPanel should stop its work when ctx.signal is aborted`,
+			)
+		}
+		return true
 	}
 
 	#scheduleFlush(session: ConfigPanelSession): void {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CompanionConfigPanelContext, SomeCompanionConfigField } from '@companion-module/base'
 import type { HostConfigPanelUpdate } from '../../context.js'
-import { CONFIG_PANEL_FLUSH_INTERVAL, ConfigPanelSessionRunner } from '../config-panel.js'
+import { CONFIG_PANEL_FLUSH_INTERVAL, CONFIG_PANEL_LEAK_THRESHOLD, ConfigPanelSessionRunner } from '../config-panel.js'
 
 const fields: SomeCompanionConfigField[] = [
 	{ id: 'info', type: 'static-text', label: '', width: 12, value: '' },
@@ -166,5 +166,24 @@ describe('ConfigPanelSessionRunner', () => {
 		await vi.runAllTimersAsync()
 		expect(send).toHaveBeenCalledTimes(0)
 		expect(warnings).toEqual([])
+	})
+
+	it('warns once about calls long after the session was aborted, as the module may have leaked its work', async () => {
+		runner.start(1)
+		const ctx = contexts[0]
+		runner.stop(1)
+
+		// Shortly after is expected, as the module may be part way through something
+		ctx.updateText('info', 'soon after')
+		await vi.advanceTimersByTimeAsync(CONFIG_PANEL_LEAK_THRESHOLD)
+		ctx.updateText('info', 'at the threshold')
+		expect(warnings).toEqual([])
+
+		await vi.advanceTimersByTimeAsync(1)
+		ctx.updateChoices('device', [])
+		ctx.updateText('info', 'again')
+
+		expect(warnings).toEqual([expect.stringContaining('updateChoices was called 10s after the config panel closed')])
+		expect(send).toHaveBeenCalledTimes(0)
 	})
 })
