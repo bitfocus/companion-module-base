@@ -421,7 +421,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	}
 
 	#getConfigFields(): SomeCompanionConfigField[] {
-		const rawFields = this.#instance.getConfigFields()
+		const rawFields = this.#instance.getConfigFields?.()
 
 		// Remove any fields which reuse the same id, keeping only the first usage of each
 		const { options: fields, duplicateIds } = filterDuplicateOptionIds(rawFields ?? [])
