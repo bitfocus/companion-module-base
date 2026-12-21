@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { InstanceBase, type InstanceTypes, type SomeCompanionConfigField } from '@companion-module/base'
+import {
+	InstanceBase,
+	type CompanionConfigPanelContext,
+	type InstanceTypes,
+	type SomeCompanionConfigField,
+} from '@companion-module/base'
 import moduleApiPkg from '@companion-module/base/package.json' with { type: 'json' }
 import type { ModuleHostContext } from '../context.js'
 import { InstanceWrapper, type InitMessage } from '../instance.js'
@@ -30,6 +35,7 @@ function createMockHost(): ModuleHostContext<any, any> {
 		sendOSC: vi.fn(),
 		recordAction: vi.fn(),
 		setCustomVariable: vi.fn(),
+		updateConfigPanel: vi.fn(),
 		sharedUdpSocketJoin: vi.fn(),
 		sharedUdpSocketLeave: vi.fn(),
 		sharedUdpSocketSend: vi.fn(),
@@ -105,6 +111,7 @@ describe('InstanceWrapper lifecycle', () => {
 			newUpgradeIndex: -1,
 			disableNewConfigLayout: false,
 			staticConfigFields: null,
+			hasConfigPanelHandler: false,
 			updatedConfig: { a: 1 },
 			updatedSecrets: { b: 2 },
 		})
@@ -255,7 +262,7 @@ describe('InstanceWrapper config fields', () => {
 		staticConfigFields: SomeCompanionConfigField[] | null,
 		members: {
 			getConfigFields?: () => SomeCompanionConfigField[]
-			handleConfigPanel?: () => void
+			handleConfigPanel?: (ctx: CompanionConfigPanelContext) => void
 		},
 	) {
 		class TestInstance extends InstanceBase<InstanceTypes> {
@@ -266,7 +273,8 @@ describe('InstanceWrapper config fields', () => {
 		Object.assign(TestInstance.prototype, members)
 
 		const saveConfig = vi.fn()
-		const host = { ...createMockHost(), saveConfig }
+		const updateConfigPanel = vi.fn()
+		const host = { ...createMockHost(), saveConfig, updateConfigPanel }
 		const wrapper = new InstanceWrapper<InstanceTypes>(
 			'test-id',
 			host,
@@ -275,12 +283,15 @@ describe('InstanceWrapper config fields', () => {
 			staticConfigFields,
 			latestModuleApiVersion,
 		)
-		return { wrapper, saveConfig }
+		return { wrapper, saveConfig, updateConfigPanel }
 	}
 
 	it('static fields: used for the defaults on first init, without calling getConfigFields', async () => {
 		const getConfigFields = vi.fn(() => [])
-		const { wrapper, saveConfig } = createConfigInstance(staticFields, { getConfigFields })
+		const { wrapper, saveConfig } = createConfigInstance(staticFields, {
+			getConfigFields,
+			handleConfigPanel: () => {},
+		})
 
 		const res = await wrapper.init({ ...createInitMessage(), isFirstInit: true })
 
@@ -291,7 +302,7 @@ describe('InstanceWrapper config fields', () => {
 
 	it('static fields: returned by getConfigFields, and getConfigFields of the module is ignored with a warning', async () => {
 		const getConfigFields = vi.fn(() => [])
-		const { wrapper } = createConfigInstance(staticFields, { getConfigFields })
+		const { wrapper } = createConfigInstance(staticFields, { getConfigFields, handleConfigPanel: () => {} })
 
 		await expect(wrapper.getConfigFields()).resolves.toEqual(staticFields)
 		expect(getConfigFields).toHaveBeenCalledTimes(0)
@@ -299,7 +310,9 @@ describe('InstanceWrapper config fields', () => {
 	})
 
 	it('static fields: duplicate ids are dropped with a warning', async () => {
-		const { wrapper } = createConfigInstance([...staticFields, { ...staticFields[0], label: 'Again' }], {})
+		const { wrapper } = createConfigInstance([...staticFields, { ...staticFields[0], label: 'Again' }], {
+			handleConfigPanel: () => {},
+		})
 
 		await expect(wrapper.getConfigFields()).resolves.toEqual(staticFields)
 		expect(warnings).toEqual([expect.stringContaining('The ids: host')])
@@ -319,5 +332,54 @@ describe('InstanceWrapper config fields', () => {
 		createConfigInstance(null, { getConfigFields: () => [], handleConfigPanel: () => {} })
 
 		expect(warnings).toEqual([expect.stringContaining('handleConfigPanel is ignored')])
+	})
+
+	it('config panel: only offered with static fields and a handleConfigPanel', async () => {
+		const withHandler = createConfigInstance(staticFields, { handleConfigPanel: () => {} })
+		await expect(withHandler.wrapper.init(createInitMessage())).resolves.toMatchObject({ hasConfigPanelHandler: true })
+
+		const withoutHandler = createConfigInstance(staticFields, {})
+		await expect(withoutHandler.wrapper.init(createInitMessage())).resolves.toMatchObject({
+			hasConfigPanelHandler: false,
+		})
+		await expect(withoutHandler.wrapper.startConfigPanel(1)).rejects.toThrow('not supported')
+	})
+
+	it('config panel: dynamicChoices is ignored with a warning when there is no handleConfigPanel', async () => {
+		const { wrapper } = createConfigInstance(staticFields, {})
+
+		const fields = await wrapper.getConfigFields()
+
+		expect(fields[3]).not.toHaveProperty('dynamicChoices')
+		expect(warnings).toEqual([expect.stringContaining('device have dynamicChoices')])
+	})
+
+	it('config panel: rejects a start before init', async () => {
+		const { wrapper } = createConfigInstance(staticFields, { handleConfigPanel: () => {} })
+
+		await expect(wrapper.startConfigPanel(1)).rejects.toThrow('Not initialized')
+	})
+
+	it('config panel: runs the session and sends its updates, until destroy aborts it', async () => {
+		vi.useFakeTimers()
+		try {
+			let ctx: CompanionConfigPanelContext | undefined
+			const { wrapper, updateConfigPanel } = createConfigInstance(staticFields, {
+				handleConfigPanel: (c) => {
+					ctx = c
+				},
+			})
+			await wrapper.init(createInitMessage())
+
+			await wrapper.startConfigPanel(4)
+			ctx!.updateText('info', 'Searching')
+			await vi.runAllTimersAsync()
+			expect(updateConfigPanel).toHaveBeenCalledWith({ sessionId: 4, choices: {}, text: { info: 'Searching' } })
+
+			await wrapper.destroy()
+			expect(ctx!.signal.aborted).toBe(true)
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 })

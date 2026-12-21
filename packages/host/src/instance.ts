@@ -27,6 +27,7 @@ import type {
 import { ActionManager } from './internal/actions.js'
 import { getModuleApiFeatures } from './internal/api-features.js'
 import { sanitiseCompositeElementDefinitions } from './internal/composite-elements.js'
+import { ConfigPanelSessionRunner } from './internal/config-panel.js'
 import { FeedbackManager } from './internal/feedback.js'
 import { sanitisePresetDefinitions } from './internal/presets.js'
 import { runThroughUpgradeScripts } from './internal/upgrade.js'
@@ -55,6 +56,8 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 	/** The fields from the module's `ConfigFields` export, or null when the module uses `getConfigFields` */
 	readonly #staticConfigFields: SomeCompanionConfigField[] | null
+	/** Runs the config panel sessions, when the module has static fields and a handleConfigPanel */
+	readonly #configPanel: ConfigPanelSessionRunner | null
 
 	constructor(
 		id: string,
@@ -296,6 +299,27 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				`The module implements handleConfigPanel but does not export ConfigFields. handleConfigPanel is ignored`,
 			)
 		}
+
+		const instance = this.#instance
+		this.#configPanel =
+			this.#staticConfigFields && typeof instance.handleConfigPanel === 'function'
+				? new ConfigPanelSessionRunner(
+						this.#staticConfigFields,
+						(ctx): void | Promise<void> => instance.handleConfigPanel?.(ctx),
+						(update) => this.#host.updateConfigPanel(update),
+					)
+				: null
+
+		if (this.#staticConfigFields && !this.#configPanel) {
+			const dynamicIds = this.#staticConfigFields.filter(hasDynamicChoices).map((field) => field.id)
+			if (dynamicIds.length > 0) {
+				// Nothing would ever provide their choices, so show the declared ones instead
+				this.#logger.warn(
+					`The config fields ${dynamicIds.join(', ')} have dynamicChoices, but the module does not implement handleConfigPanel. dynamicChoices is ignored`,
+				)
+				this.#staticConfigFields = this.#staticConfigFields.map(withoutDynamicChoices)
+			}
+		}
 	}
 
 	async init(msg: InitMessage): Promise<InitResponseMessage> {
@@ -360,6 +384,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				newUpgradeIndex: this.#instanceContext.upgradeScripts.length - 1,
 				disableNewConfigLayout: this.#instance.instanceOptions.disableNewConfigLayout,
 				staticConfigFields: this.#staticConfigFields,
+				hasConfigPanelHandler: !!this.#configPanel,
 				updatedConfig: this.#lastConfig,
 				updatedSecrets: this.#lastSecrets,
 			}
@@ -372,6 +397,8 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	async destroy(): Promise<void> {
 		await this.#lifecycleQueue.add(async () => {
 			if (!this.#initialized) throw new Error('Not initialized')
+
+			this.#configPanel?.destroy()
 
 			await this.#instance.destroy()
 
@@ -441,13 +468,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		const rawFields = this.#instance.getConfigFields?.() ?? []
 
 		// dynamicChoices needs a config panel session, which these modules don't get
-		return this.#sanitiseConfigFields(rawFields).map((field) => {
-			if ((field.type === 'dropdown' || field.type === 'multidropdown') && field.dynamicChoices !== undefined) {
-				const { dynamicChoices: _dynamicChoices, ...rest } = field
-				return rest
-			}
-			return field
-		})
+		return this.#sanitiseConfigFields(rawFields).map(withoutDynamicChoices)
 	}
 
 	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {
@@ -462,6 +483,21 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		}
 
 		return fields
+	}
+
+	/**
+	 * A config panel of the connection has opened, while none were open.
+	 * There is only ever one session at a time; the host stops it before starting another.
+	 */
+	async startConfigPanel(sessionId: number): Promise<void> {
+		if (!this.#initialized) throw new Error('Not initialized')
+		if (!this.#configPanel) throw new Error('handleConfigPanel is not supported')
+
+		this.#configPanel.start(sessionId)
+	}
+	/** The last config panel of the connection has closed */
+	async stopConfigPanel(sessionId: number): Promise<void> {
+		this.#configPanel?.stop(sessionId)
 	}
 
 	async httpRequest(request: CompanionHTTPRequest): Promise<CompanionHTTPResponse> {
@@ -542,6 +578,18 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	}
 }
 
+function hasDynamicChoices(field: SomeCompanionConfigField): boolean {
+	return (field.type === 'dropdown' || field.type === 'multidropdown') && !!field.dynamicChoices
+}
+
+function withoutDynamicChoices(field: SomeCompanionConfigField): SomeCompanionConfigField {
+	if ((field.type === 'dropdown' || field.type === 'multidropdown') && field.dynamicChoices !== undefined) {
+		const { dynamicChoices: _dynamicChoices, ...rest } = field
+		return rest
+	}
+	return field
+}
+
 export interface InitMessage {
 	label: string
 	isFirstInit: boolean
@@ -557,6 +605,8 @@ export interface InitResponseMessage {
 	disableNewConfigLayout: boolean
 	/** The fields from the module's `ConfigFields` export, or null when the module uses `getConfigFields` */
 	staticConfigFields: SomeCompanionConfigField[] | null
+	/** Whether the module runs config panel sessions, with handleConfigPanel */
+	hasConfigPanelHandler: boolean
 
 	updatedConfig: unknown | undefined
 	updatedSecrets: unknown | undefined
