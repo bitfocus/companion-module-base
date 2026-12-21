@@ -1,0 +1,163 @@
+import {
+	createModuleLogger,
+	type CompanionConfigPanelContext,
+	type DropdownChoice,
+	type SomeCompanionConfigField,
+} from '@companion-module/base'
+import type { HostConfigPanelUpdate } from '../context.js'
+
+/** How long updates are collected before being sent to the host, to bound the rate when a discovery floods in */
+export const CONFIG_PANEL_FLUSH_INTERVAL = 100
+
+/** An update this long after the session was aborted suggests the module didn't clean up after it */
+export const CONFIG_PANEL_LEAK_THRESHOLD = 10000
+
+type ConfigPanelHandler = (ctx: CompanionConfigPanelContext<any>) => void | Promise<void>
+
+interface ConfigPanelSession {
+	readonly id: number
+	readonly controller: AbortController
+	readonly pendingChoices: Map<string, DropdownChoice[]>
+	readonly pendingText: Map<string, string>
+	flushTimer: NodeJS.Timeout | null
+	/** When the session was aborted, or null while it is running */
+	abortedAt: number | null
+	/** Whether a leak has been reported, so that it is only reported once */
+	leakReported: boolean
+}
+
+/**
+ * Runs the config panel session of a module: the host starts one while any config panel of the connection is open,
+ * and the module pushes dropdown choices and static-text into it.
+ */
+export class ConfigPanelSessionRunner {
+	readonly #logger = createModuleLogger('ConfigPanel')
+
+	readonly #fields: ReadonlyMap<string, SomeCompanionConfigField>
+	readonly #handler: ConfigPanelHandler
+	readonly #send: (update: HostConfigPanelUpdate) => void
+
+	#session: ConfigPanelSession | null = null
+
+	constructor(
+		fields: SomeCompanionConfigField[],
+		handler: ConfigPanelHandler,
+		send: (update: HostConfigPanelUpdate) => void,
+	) {
+		this.#fields = new Map(fields.map((field) => [field.id, field]))
+		this.#handler = handler
+		this.#send = send
+	}
+
+	start(sessionId: number): void {
+		if (this.#session) throw new Error(`Config panel session ${this.#session.id} is already running`)
+
+		const session: ConfigPanelSession = {
+			id: sessionId,
+			controller: new AbortController(),
+			pendingChoices: new Map(),
+			pendingText: new Map(),
+			flushTimer: null,
+			abortedAt: null,
+			leakReported: false,
+		}
+		this.#session = session
+
+		const ctx: CompanionConfigPanelContext<any> = {
+			signal: session.controller.signal,
+			updateChoices: (fieldId, choices) => {
+				if (this.#isEnded(session, 'updateChoices')) return
+
+				const field = this.#fields.get(fieldId)
+				if (!field || (field.type !== 'dropdown' && field.type !== 'multidropdown') || !field.dynamicChoices) {
+					this.#logger.warn(`updateChoices: "${fieldId}" is not a dropdown with dynamicChoices`)
+					return
+				}
+				if (!Array.isArray(choices)) {
+					this.#logger.warn(`updateChoices: the choices for "${fieldId}" are not an array`)
+					return
+				}
+
+				session.pendingChoices.set(fieldId, choices)
+				this.#scheduleFlush(session)
+			},
+			updateText: (fieldId, text) => {
+				if (this.#isEnded(session, 'updateText')) return
+
+				const field = this.#fields.get(fieldId)
+				if (field?.type !== 'static-text') {
+					this.#logger.warn(`updateText: "${fieldId}" is not a static-text field`)
+					return
+				}
+
+				session.pendingText.set(fieldId, String(text))
+				this.#scheduleFlush(session)
+			},
+		}
+
+		try {
+			Promise.resolve(this.#handler(ctx)).catch((e) => {
+				this.#logger.error(`handleConfigPanel failed: ${e}`)
+			})
+		} catch (e) {
+			this.#logger.error(`handleConfigPanel failed: ${e}`)
+		}
+	}
+
+	stop(sessionId: number): void {
+		if (this.#session?.id !== sessionId) return
+
+		this.#abort()
+	}
+
+	/** End any running session, as the module is being destroyed */
+	destroy(): void {
+		this.#abort()
+	}
+
+	#abort(): void {
+		const session = this.#session
+		if (!session) return
+		this.#session = null
+
+		if (session.flushTimer) clearTimeout(session.flushTimer)
+		session.abortedAt = Date.now()
+		session.controller.abort()
+	}
+
+	/**
+	 * Whether the session has ended, so calls for it must be ignored. A call long after it ended is reported once, as
+	 * it suggests the module is still running whatever it started for the session
+	 */
+	#isEnded(session: ConfigPanelSession, method: string): boolean {
+		if (session.abortedAt === null) return false
+
+		const sinceAbort = Date.now() - session.abortedAt
+		if (sinceAbort > CONFIG_PANEL_LEAK_THRESHOLD && !session.leakReported) {
+			session.leakReported = true
+			this.#logger.warn(
+				`${method} was called ${Math.round(sinceAbort / 1000)}s after the config panel closed. handleConfigPanel should stop its work when ctx.signal is aborted`,
+			)
+		}
+		return true
+	}
+
+	#scheduleFlush(session: ConfigPanelSession): void {
+		if (session.flushTimer) return
+
+		session.flushTimer = setTimeout(() => {
+			session.flushTimer = null
+			if (session.controller.signal.aborted) return
+
+			const update: HostConfigPanelUpdate = {
+				sessionId: session.id,
+				choices: Object.fromEntries(session.pendingChoices),
+				text: Object.fromEntries(session.pendingText),
+			}
+			session.pendingChoices.clear()
+			session.pendingText.clear()
+
+			this.#send(update)
+		}, CONFIG_PANEL_FLUSH_INTERVAL)
+	}
+}

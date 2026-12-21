@@ -7,6 +7,7 @@ import type {
 	CompanionPresetSection,
 	CompanionRecordedAction,
 	CompanionVariableValue,
+	DropdownChoice,
 	ExpressionOptionsObject,
 	ExpressionOrValue,
 	InstanceStatus,
@@ -50,9 +51,21 @@ export interface ModuleHostContext<TConfig, TSecrets> {
 	 */
 	setCustomVariable: (controlId: string, variableId: string, value: CompanionVariableValue | undefined) => void
 
+	/** The connection has new content for the open config panels */
+	updateConfigPanel: (update: HostConfigPanelUpdate) => void
+
 	sharedUdpSocketJoin: (msg: SharedUdpSocketMessageJoin) => Promise<string>
 	sharedUdpSocketLeave: (msg: SharedUdpSocketMessageLeave) => Promise<void>
 	sharedUdpSocketSend: (msg: SharedUdpSocketMessageSend) => Promise<void>
+}
+
+export interface HostConfigPanelUpdate {
+	/** The session the update is for, as given to `startConfigPanel` */
+	sessionId: number
+	/** The new choices of dropdowns with dynamicChoices, by field id. Each replaces the whole list */
+	choices: Record<string, DropdownChoice[]>
+	/** The new text of static-text fields, by field id */
+	text: Record<string, string>
 }
 
 export interface HostActionDefinition {

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { InstanceBase, type InstanceTypes, type SomeCompanionConfigField } from '@companion-module/base'
+import {
+	InstanceBase,
+	type CompanionConfigPanelContext,
+	type CompanionStaticConfigFields,
+	type InstanceTypes,
+	type SomeCompanionConfigField,
+} from '@companion-module/base'
 import moduleApiPkg from '@companion-module/base/package.json' with { type: 'json' }
 import type { ModuleHostContext } from '../context.js'
 import { InstanceWrapper, type InitMessage } from '../instance.js'
@@ -30,6 +36,7 @@ function createMockHost(): ModuleHostContext<any, any> {
 		sendOSC: vi.fn(),
 		recordAction: vi.fn(),
 		setCustomVariable: vi.fn(),
+		updateConfigPanel: vi.fn(),
 		sharedUdpSocketJoin: vi.fn(),
 		sharedUdpSocketLeave: vi.fn(),
 		sharedUdpSocketSend: vi.fn(),
@@ -59,7 +66,7 @@ function createInstance(lifecycle: ModuleLifecycle) {
 		}
 	}
 
-	return new InstanceWrapper<InstanceTypes>('test-id', createMockHost(), TestInstance, [], latestModuleApiVersion)
+	return new InstanceWrapper<InstanceTypes>('test-id', createMockHost(), TestInstance, [], null, latestModuleApiVersion)
 }
 
 function createInitMessage(label = 'my-label'): InitMessage {
@@ -104,6 +111,8 @@ describe('InstanceWrapper lifecycle', () => {
 			hasRecordActionsHandler: false,
 			newUpgradeIndex: -1,
 			disableNewConfigLayout: false,
+			staticConfigFields: null,
+			hasConfigPanelHandler: false,
 			updatedConfig: { a: 1 },
 			updatedSecrets: { b: 2 },
 		})
@@ -228,5 +237,197 @@ describe('InstanceWrapper lifecycle', () => {
 
 		expect(lifecycle.init).toHaveBeenCalledTimes(2)
 		expect(lifecycle.destroy).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('InstanceWrapper config fields', () => {
+	const staticFields: SomeCompanionConfigField[] = [
+		{ id: 'host', type: 'textinput', label: 'Host', width: 6, default: '10.0.0.1' },
+		{ id: 'password', type: 'secret-text', label: 'Password', width: 6, default: 'abc' },
+		{ id: 'info', type: 'static-text', label: '', width: 12, value: '' },
+		{ id: 'device', type: 'dropdown', label: 'Device', width: 6, choices: [], default: '', dynamicChoices: true },
+	]
+
+	let warnings: string[]
+	beforeEach(() => {
+		warnings = []
+		global.COMPANION_LOGGER = (_source, level, message) => {
+			if (level === 'warn') warnings.push(message)
+		}
+	})
+	afterEach(() => {
+		global.COMPANION_LOGGER = undefined
+	})
+
+	function createConfigInstance(
+		staticConfigFields: SomeCompanionConfigField[] | null,
+		members: {
+			getConfigFields?: () => SomeCompanionConfigField[]
+			handleConfigPanel?: (ctx: CompanionConfigPanelContext) => void
+		},
+	) {
+		class TestInstance extends InstanceBase<InstanceTypes> {
+			async init(): Promise<void> {}
+			async destroy(): Promise<void> {}
+			async configUpdated(): Promise<void> {}
+		}
+		Object.assign(TestInstance.prototype, members)
+
+		const saveConfig = vi.fn()
+		const updateConfigPanel = vi.fn()
+		const host = { ...createMockHost(), saveConfig, updateConfigPanel }
+		const wrapper = new InstanceWrapper<InstanceTypes>(
+			'test-id',
+			host,
+			TestInstance,
+			[],
+			staticConfigFields,
+			latestModuleApiVersion,
+		)
+		return { wrapper, saveConfig, updateConfigPanel }
+	}
+
+	it('static fields: used for the defaults on first init, without calling getConfigFields', async () => {
+		const getConfigFields = vi.fn(() => [])
+		const { wrapper, saveConfig } = createConfigInstance(staticFields, {
+			getConfigFields,
+			handleConfigPanel: () => {},
+		})
+
+		const res = await wrapper.init({ ...createInitMessage(), isFirstInit: true })
+
+		expect(getConfigFields).toHaveBeenCalledTimes(0)
+		expect(saveConfig).toHaveBeenCalledWith({ host: '10.0.0.1', device: '' }, { password: 'abc' })
+		expect(res.staticConfigFields).toEqual(staticFields)
+	})
+
+	it('static fields: the module changing its first-init config does not change the fields', async () => {
+		const inputs: SomeCompanionConfigField = {
+			id: 'inputs',
+			type: 'multidropdown',
+			label: 'Inputs',
+			width: 6,
+			choices: [],
+			default: [],
+		}
+		const { wrapper, saveConfig } = createConfigInstance([inputs], {})
+
+		await wrapper.init({ ...createInitMessage(), isFirstInit: true })
+		saveConfig.mock.calls[0][0].inputs.push('a')
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual([{ ...inputs, default: [] }])
+	})
+
+	it('static fields: returned by getConfigFields, and getConfigFields of the module is ignored with a warning', async () => {
+		const getConfigFields = vi.fn(() => [])
+		const { wrapper } = createConfigInstance(staticFields, { getConfigFields, handleConfigPanel: () => {} })
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual(staticFields)
+		expect(getConfigFields).toHaveBeenCalledTimes(0)
+		expect(warnings).toEqual([expect.stringContaining('getConfigFields is ignored')])
+	})
+
+	it('static fields: duplicate ids are dropped with a warning', async () => {
+		const { wrapper } = createConfigInstance([...staticFields, { ...staticFields[0], label: 'Again' }], {
+			handleConfigPanel: () => {},
+		})
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual(staticFields)
+		expect(warnings).toEqual([expect.stringContaining('The ids: host')])
+	})
+
+	it('legacy: getConfigFields of the module is used, without dynamicChoices', async () => {
+		const { wrapper } = createConfigInstance(null, { getConfigFields: () => staticFields })
+
+		const fields = await wrapper.getConfigFields()
+
+		expect(fields.map((f) => f.id)).toEqual(['host', 'password', 'info', 'device'])
+		expect(fields[3]).not.toHaveProperty('dynamicChoices')
+		expect(warnings).toEqual([])
+	})
+
+	it('legacy: a handleConfigPanel is ignored with a warning', () => {
+		createConfigInstance(null, { getConfigFields: () => [], handleConfigPanel: () => {} })
+
+		expect(warnings).toEqual([expect.stringContaining('handleConfigPanel is ignored')])
+	})
+
+	it('config panel: only offered with static fields and a handleConfigPanel', async () => {
+		const withHandler = createConfigInstance(staticFields, { handleConfigPanel: () => {} })
+		await expect(withHandler.wrapper.init(createInitMessage())).resolves.toMatchObject({ hasConfigPanelHandler: true })
+
+		const withoutHandler = createConfigInstance(staticFields, {})
+		await expect(withoutHandler.wrapper.init(createInitMessage())).resolves.toMatchObject({
+			hasConfigPanelHandler: false,
+		})
+		await expect(withoutHandler.wrapper.startConfigPanel(1)).rejects.toThrow('not supported')
+	})
+
+	it('config panel: dynamicChoices is ignored with a warning when there is no handleConfigPanel', async () => {
+		const { wrapper } = createConfigInstance(staticFields, {})
+
+		const fields = await wrapper.getConfigFields()
+
+		expect(fields[3]).not.toHaveProperty('dynamicChoices')
+		expect(warnings).toEqual([expect.stringContaining('device have dynamicChoices')])
+	})
+
+	it('config panel: rejects a start before init', async () => {
+		const { wrapper } = createConfigInstance(staticFields, { handleConfigPanel: () => {} })
+
+		await expect(wrapper.startConfigPanel(1)).rejects.toThrow('Not initialized')
+	})
+
+	it('config panel: runs the session and sends its updates, until destroy aborts it', async () => {
+		vi.useFakeTimers()
+		try {
+			let ctx: CompanionConfigPanelContext | undefined
+			const { wrapper, updateConfigPanel } = createConfigInstance(staticFields, {
+				handleConfigPanel: (c) => {
+					ctx = c
+				},
+			})
+			await wrapper.init(createInitMessage())
+
+			await wrapper.startConfigPanel(4)
+			ctx!.updateText('info', 'Searching')
+			await vi.runAllTimersAsync()
+			expect(updateConfigPanel).toHaveBeenCalledWith({ sessionId: 4, choices: {}, text: { info: 'Searching' } })
+
+			await wrapper.destroy()
+			expect(ctx!.signal.aborted).toBe(true)
+		} finally {
+			vi.useRealTimers()
+		}
+	})
+
+	it('CompanionStaticConfigFields: keys secret fields by the secrets, and other fields by the config', () => {
+		interface WithSecrets extends InstanceTypes {
+			config: { host: string }
+			secrets: { password: string }
+		}
+		interface WithoutSecrets extends InstanceTypes {
+			config: { host: string }
+			secrets: undefined
+		}
+
+		const valid: CompanionStaticConfigFields<WithSecrets> = [
+			{ id: 'host', type: 'textinput', label: 'Host', width: 6 },
+			{ id: 'password', type: 'secret-text', label: 'Password', width: 6 },
+			{ id: 'anything', type: 'static-text', label: '', width: 12, value: '' },
+		]
+		const invalid: CompanionStaticConfigFields<WithSecrets> = [
+			// @ts-expect-error not a config key
+			{ id: 'typo', type: 'textinput', label: 'Host', width: 6 },
+			// @ts-expect-error a secret must be keyed by the secrets
+			{ id: 'host', type: 'secret-text', label: 'Host', width: 6 },
+		]
+		const noSecrets: CompanionStaticConfigFields<WithoutSecrets> = [
+			// @ts-expect-error there are no secrets
+			{ id: 'password', type: 'secret-text', label: 'Password', width: 6 },
+		]
+		const untyped: CompanionStaticConfigFields = [{ id: 'password', type: 'secret-text', label: 'Password', width: 6 }]
+
+		expect([valid, invalid, noSecrets, untyped].map((fields) => fields.length)).toEqual([3, 2, 1, 1])
 	})
 })

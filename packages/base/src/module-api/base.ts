@@ -9,7 +9,7 @@ import type {
 	CompanionActionSchemaWithResult,
 	CompanionRecordedAction,
 } from './action.js'
-import type { SomeCompanionConfigField } from './config.js'
+import type { CompanionConfigPanelContext, SomeCompanionConfigField } from './config.js'
 import type { InstanceStatus } from './enums.js'
 import type { CompanionFeedbackDefinitions, CompanionFeedbackSchema } from './feedback.js'
 import type {
@@ -146,8 +146,17 @@ export abstract class InstanceBase<TManifest extends InstanceTypes = InstanceTyp
 
 	/**
 	 * Creates the configuration fields for web config
+	 * @deprecated Export the fields from the entrypoint as `ConfigFields` instead. If both are provided, this is ignored.
 	 */
-	abstract getConfigFields(): SomeCompanionConfigField[]
+	getConfigFields?(): SomeCompanionConfigField[]
+
+	/**
+	 * Called when a config panel for this connection opens while none were open.
+	 * The session lasts until the last panel closes, when `ctx.signal` is aborted.
+	 * Use this to run a discovery and show its results, with `ctx.updateChoices` and `ctx.updateText`.
+	 * Only called when the config fields are exported from the entrypoint as `ConfigFields`.
+	 */
+	handleConfigPanel?(ctx: CompanionConfigPanelContext<TManifest>): void | Promise<void>
 
 	/**
 	 * Handle HTTP requests from Companion
