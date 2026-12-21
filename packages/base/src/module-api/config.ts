@@ -22,9 +22,25 @@ export interface CompanionConfigField extends CompanionInputFieldBase {
 }
 
 /**
- * Config-only properties of a dropdown or multidropdown
+ * A dropdown config field
  */
-export interface CompanionConfigFieldDynamicChoices {
+export interface CompanionConfigFieldDropdown<TKey extends string = string> extends CompanionInputFieldDropdown<TKey> {
+	/**
+	 * The choices are provided while the config panel is open, by calling `updateChoices` from `handleConfigPanel`.
+	 * The `choices` of the definition are not used.
+	 * As the choices only exist while the panel is open, the value is validated as if `allowCustom` were set.
+	 * Only supported for fields declared with the `ConfigFields` export.
+	 * Default: false
+	 */
+	dynamicChoices?: boolean
+}
+
+/**
+ * A multi-select dropdown config field
+ */
+export interface CompanionConfigFieldMultiDropdown<
+	TKey extends string = string,
+> extends CompanionInputFieldMultiDropdown<TKey> {
 	/**
 	 * The choices are provided while the config panel is open, by calling `updateChoices` from `handleConfigPanel`.
 	 * The `choices` of the definition are not used.
@@ -42,8 +58,8 @@ export type SomeCompanionConfigField<TKey extends string = string> = (
 	| CompanionInputFieldStaticText
 	| CompanionInputFieldColor<TKey>
 	| CompanionInputFieldTextInput<TKey>
-	| (CompanionInputFieldDropdown<TKey> & CompanionConfigFieldDynamicChoices)
-	| (CompanionInputFieldMultiDropdown<TKey> & CompanionConfigFieldDynamicChoices)
+	| CompanionConfigFieldDropdown<TKey>
+	| CompanionConfigFieldMultiDropdown<TKey>
 	| CompanionInputFieldNumber<TKey>
 	| CompanionInputFieldCheckbox<TKey>
 	| CompanionInputFieldBonjourDevice<TKey>
