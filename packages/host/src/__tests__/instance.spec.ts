@@ -59,7 +59,7 @@ function createInstance(lifecycle: ModuleLifecycle) {
 		}
 	}
 
-	return new InstanceWrapper<InstanceTypes>('test-id', createMockHost(), TestInstance, [], latestModuleApiVersion)
+	return new InstanceWrapper<InstanceTypes>('test-id', createMockHost(), TestInstance, [], null, latestModuleApiVersion)
 }
 
 function createInitMessage(label = 'my-label'): InitMessage {
@@ -104,6 +104,7 @@ describe('InstanceWrapper lifecycle', () => {
 			hasRecordActionsHandler: false,
 			newUpgradeIndex: -1,
 			disableNewConfigLayout: false,
+			staticConfigFields: null,
 			updatedConfig: { a: 1 },
 			updatedSecrets: { b: 2 },
 		})
@@ -228,5 +229,95 @@ describe('InstanceWrapper lifecycle', () => {
 
 		expect(lifecycle.init).toHaveBeenCalledTimes(2)
 		expect(lifecycle.destroy).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe('InstanceWrapper config fields', () => {
+	const staticFields: SomeCompanionConfigField[] = [
+		{ id: 'host', type: 'textinput', label: 'Host', width: 6, default: '10.0.0.1' },
+		{ id: 'password', type: 'secret-text', label: 'Password', width: 6, default: 'abc' },
+		{ id: 'info', type: 'static-text', label: '', width: 12, value: '' },
+		{ id: 'device', type: 'dropdown', label: 'Device', width: 6, choices: [], default: '', dynamicChoices: true },
+	]
+
+	let warnings: string[]
+	beforeEach(() => {
+		warnings = []
+		global.COMPANION_LOGGER = (_source, level, message) => {
+			if (level === 'warn') warnings.push(message)
+		}
+	})
+	afterEach(() => {
+		global.COMPANION_LOGGER = undefined
+	})
+
+	function createConfigInstance(
+		staticConfigFields: SomeCompanionConfigField[] | null,
+		members: {
+			getConfigFields?: () => SomeCompanionConfigField[]
+			handleConfigPanel?: () => void
+		},
+	) {
+		class TestInstance extends InstanceBase<InstanceTypes> {
+			async init(): Promise<void> {}
+			async destroy(): Promise<void> {}
+			async configUpdated(): Promise<void> {}
+		}
+		Object.assign(TestInstance.prototype, members)
+
+		const saveConfig = vi.fn()
+		const host = { ...createMockHost(), saveConfig }
+		const wrapper = new InstanceWrapper<InstanceTypes>(
+			'test-id',
+			host,
+			TestInstance,
+			[],
+			staticConfigFields,
+			latestModuleApiVersion,
+		)
+		return { wrapper, saveConfig }
+	}
+
+	it('static fields: used for the defaults on first init, without calling getConfigFields', async () => {
+		const getConfigFields = vi.fn(() => [])
+		const { wrapper, saveConfig } = createConfigInstance(staticFields, { getConfigFields })
+
+		const res = await wrapper.init({ ...createInitMessage(), isFirstInit: true })
+
+		expect(getConfigFields).toHaveBeenCalledTimes(0)
+		expect(saveConfig).toHaveBeenCalledWith({ host: '10.0.0.1', device: '' }, { password: 'abc' })
+		expect(res.staticConfigFields).toEqual(staticFields)
+	})
+
+	it('static fields: returned by getConfigFields, and getConfigFields of the module is ignored with a warning', async () => {
+		const getConfigFields = vi.fn(() => [])
+		const { wrapper } = createConfigInstance(staticFields, { getConfigFields })
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual(staticFields)
+		expect(getConfigFields).toHaveBeenCalledTimes(0)
+		expect(warnings).toEqual([expect.stringContaining('getConfigFields is ignored')])
+	})
+
+	it('static fields: duplicate ids are dropped with a warning', async () => {
+		const { wrapper } = createConfigInstance([...staticFields, { ...staticFields[0], label: 'Again' }], {})
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual(staticFields)
+		expect(warnings).toEqual([expect.stringContaining('The ids: host')])
+	})
+
+	it('legacy: getConfigFields of the module is used, without dynamicChoices', async () => {
+		const { wrapper } = createConfigInstance(null, { getConfigFields: () => staticFields })
+
+		const fields = await wrapper.getConfigFields()
+
+		expect(fields.map((f) => f.id)).toEqual(['host', 'password', 'info', 'device'])
+		expect(fields[3]).not.toHaveProperty('dynamicChoices')
+		expect(warnings).toEqual([])
+	})
+
+	it('legacy: a handleConfigPanel is ignored with a warning', () => {
+		createConfigInstance(null, { getConfigFields: () => [], handleConfigPanel: () => {} })
+
+		expect(warnings).toEqual([expect.stringContaining('handleConfigPanel is ignored')])
 	})
 })

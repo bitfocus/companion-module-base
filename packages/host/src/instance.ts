@@ -53,14 +53,19 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	readonly #instanceContext: InstanceContext<TManifest>
 	readonly #instance: InstanceBase<TManifest>
 
+	/** The fields from the module's `ConfigFields` export, or null when the module uses `getConfigFields` */
+	readonly #staticConfigFields: SomeCompanionConfigField[] | null
+
 	constructor(
 		id: string,
 		host: ModuleHostContext<TManifest['config'], TManifest['secrets']>,
 		instanceFactory: InstanceConstructor<TManifest>,
 		upgradeScripts: CompanionStaticUpgradeScript<TManifest['config'], TManifest['secrets']>[],
+		staticConfigFields: SomeCompanionConfigField[] | null,
 		moduleApiVersion: string,
 	) {
 		this.#host = host
+		this.#staticConfigFields = staticConfigFields && this.#sanitiseConfigFields(staticConfigFields)
 		// this.#plugin = plugin
 
 		// Modules built against base >=2.2 have variable ids rejected when they don't match the valid pattern.
@@ -282,6 +287,15 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			},
 		}
 		this.#instance = new instanceFactory(this.#instanceContext)
+
+		if (this.#staticConfigFields && typeof this.#instance.getConfigFields === 'function') {
+			this.#logger.warn(`The module exports ConfigFields and implements getConfigFields. getConfigFields is ignored`)
+		}
+		if (!this.#staticConfigFields && typeof this.#instance.handleConfigPanel === 'function') {
+			this.#logger.warn(
+				`The module implements handleConfigPanel but does not export ConfigFields. handleConfigPanel is ignored`,
+			)
+		}
 	}
 
 	async init(msg: InitMessage): Promise<InitResponseMessage> {
@@ -345,6 +359,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				hasRecordActionsHandler: typeof this.#instance.handleStartStopRecordActions === 'function',
 				newUpgradeIndex: this.#instanceContext.upgradeScripts.length - 1,
 				disableNewConfigLayout: this.#instance.instanceOptions.disableNewConfigLayout,
+				staticConfigFields: this.#staticConfigFields,
 				updatedConfig: this.#lastConfig,
 				updatedSecrets: this.#lastSecrets,
 			}
@@ -421,10 +436,23 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	}
 
 	#getConfigFields(): SomeCompanionConfigField[] {
-		const rawFields = this.#instance.getConfigFields?.()
+		if (this.#staticConfigFields) return this.#staticConfigFields
 
+		const rawFields = this.#instance.getConfigFields?.() ?? []
+
+		// dynamicChoices needs a config panel session, which these modules don't get
+		return this.#sanitiseConfigFields(rawFields).map((field) => {
+			if ((field.type === 'dropdown' || field.type === 'multidropdown') && field.dynamicChoices !== undefined) {
+				const { dynamicChoices: _dynamicChoices, ...rest } = field
+				return rest
+			}
+			return field
+		})
+	}
+
+	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {
 		// Remove any fields which reuse the same id, keeping only the first usage of each
-		const { options: fields, duplicateIds } = filterDuplicateOptionIds(rawFields ?? [])
+		const { options: fields, duplicateIds } = filterDuplicateOptionIds(rawFields)
 		if (duplicateIds.length > 0) {
 			this.#logger.warn(
 				`The config fields reuse the same id. Each field id must be unique, or they will overwrite each other. The ids: ${duplicateIds
@@ -527,6 +555,8 @@ export interface InitResponseMessage {
 	hasRecordActionsHandler: boolean
 	newUpgradeIndex: number
 	disableNewConfigLayout: boolean
+	/** The fields from the module's `ConfigFields` export, or null when the module uses `getConfigFields` */
+	staticConfigFields: SomeCompanionConfigField[] | null
 
 	updatedConfig: unknown | undefined
 	updatedSecrets: unknown | undefined
