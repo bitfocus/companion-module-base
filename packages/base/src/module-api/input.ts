@@ -447,16 +447,17 @@ export interface CompanionInputFieldBonjourDevice<TKey extends string = string> 
  * Connect using `host` and `port`, don't resolve `fqdn` or `hostname` yourself: mDNS doesn't work on every network,
  * so a lookup when connecting can fail where the saved address works.
  */
-export interface CompanionBonjourService {
+// A type, not an interface, so it can be used in a JsonObject config
+export type CompanionBonjourService = {
 	/** The instance name, eg "Studio ATEM" */
 	name: string
 	/** The full name, eg "Studio ATEM._oca._udp.local". null when converted from a `host:port` value */
 	fqdn: string | null
 	/** The mDNS hostname, eg "atem-1234.local". For display, not for connecting. null when converted from a `host:port` value */
 	hostname: string | null
-	/** The type of the query it matched, eg "oca" */
+	/** The type of the query it matched, eg "oca". When converted from a `host:port` value, the default given to `parseBonjourDeviceValue` */
 	type: string
-	/** The protocol of the query it matched */
+	/** The protocol of the query it matched. When converted from a `host:port` value, the default given to `parseBonjourDeviceValue` */
 	protocol: 'tcp' | 'udp'
 	/** The address to connect to */
 	host: string

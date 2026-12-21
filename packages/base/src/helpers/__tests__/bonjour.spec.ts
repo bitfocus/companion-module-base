@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { JsonObject } from '../../common/json-value.js'
 import { parseBonjourDeviceValue, type BonjourServiceDefaults } from '../bonjour.js'
 
 const defaults: BonjourServiceDefaults = { type: 'oca', protocol: 'tcp' }
@@ -91,6 +92,18 @@ describe('parseBonjourDeviceValue', () => {
 				parseBonjourDeviceValue({ ...service, txt: { a: 'x', b: true, c: 2, d: false, e: null, f: {} } }, defaults)
 					?.txt,
 			).toEqual({ a: 'x', b: '', c: '2', d: 'false' })
+		})
+
+		it('keeps a __proto__ txt key', () => {
+			const txt = parseBonjourDeviceValue({ ...service, txt: JSON.parse('{"__proto__":"x"}') }, defaults)?.txt
+			expect(Object.hasOwn(txt ?? {}, '__proto__')).toBe(true)
+			expect(txt?.['__proto__']).toBe('x')
+		})
+
+		it('can be stored in a JsonObject config', () => {
+			// Fails to compile if the type isn't assignable to JsonObject
+			const config: JsonObject = { device: parseBonjourDeviceValue(service, defaults) }
+			expect(config.device).toEqual(service)
 		})
 
 		it.each([

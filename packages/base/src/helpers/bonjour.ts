@@ -87,18 +87,19 @@ function parsePort(value: unknown): number | null {
 }
 
 function parseTxt(value: unknown): Record<string, string> {
-	const txt: Record<string, string> = {}
-	if (!value || typeof value !== 'object' || Array.isArray(value)) return txt
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
 
+	const entries: [string, string][] = []
 	for (const [key, val] of Object.entries(value)) {
 		if (typeof val === 'string') {
-			txt[key] = val
+			entries.push([key, val])
 		} else if (val === true) {
 			// A key without a value
-			txt[key] = ''
+			entries.push([key, ''])
 		} else if (typeof val === 'number' || typeof val === 'boolean') {
-			txt[key] = String(val)
+			entries.push([key, String(val)])
 		}
 	}
-	return txt
+	// fromEntries, so a `__proto__` key is kept as a property
+	return Object.fromEntries(entries)
 }
