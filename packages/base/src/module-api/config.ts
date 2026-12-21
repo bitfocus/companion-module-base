@@ -1,3 +1,4 @@
+import type { JsonObject } from '../common/json-value.js'
 import type { StringKeys } from '../util.js'
 import type { InstanceTypes } from './base.js'
 import type {
@@ -78,8 +79,14 @@ export type SomeCompanionConfigField<TKey extends string = string> = (
  */
 export type CompanionStaticConfigFields<TManifest extends InstanceTypes = InstanceTypes> = Array<
 	| Exclude<SomeCompanionConfigField<StringKeys<TManifest['config']>>, { type: 'secret-text' }>
-	| Extract<SomeCompanionConfigField<StringKeys<NonNullable<TManifest['secrets']>>>, { type: 'secret-text' }>
+	| Extract<SomeCompanionConfigField<SecretKeys<TManifest['secrets']>>, { type: 'secret-text' }>
 >
+
+/**
+ * The keys of the secrets. None when there are no secrets, as `keyof` an empty type would be every string.
+ * Distributes, so that a `JsonObject | undefined` gives the keys of the object
+ */
+type SecretKeys<TSecrets> = TSecrets extends JsonObject ? StringKeys<TSecrets> : never
 
 /**
  * The context of a config panel session, given to `handleConfigPanel`
