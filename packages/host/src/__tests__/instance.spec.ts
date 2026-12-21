@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	InstanceBase,
 	type CompanionConfigPanelContext,
+	type CompanionStaticConfigFields,
 	type InstanceTypes,
 	type SomeCompanionConfigField,
 } from '@companion-module/base'
@@ -300,6 +301,23 @@ describe('InstanceWrapper config fields', () => {
 		expect(res.staticConfigFields).toEqual(staticFields)
 	})
 
+	it('static fields: the module changing its first-init config does not change the fields', async () => {
+		const inputs: SomeCompanionConfigField = {
+			id: 'inputs',
+			type: 'multidropdown',
+			label: 'Inputs',
+			width: 6,
+			choices: [],
+			default: [],
+		}
+		const { wrapper, saveConfig } = createConfigInstance([inputs], {})
+
+		await wrapper.init({ ...createInitMessage(), isFirstInit: true })
+		saveConfig.mock.calls[0][0].inputs.push('a')
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual([{ ...inputs, default: [] }])
+	})
+
 	it('static fields: returned by getConfigFields, and getConfigFields of the module is ignored with a warning', async () => {
 		const getConfigFields = vi.fn(() => [])
 		const { wrapper } = createConfigInstance(staticFields, { getConfigFields, handleConfigPanel: () => {} })
@@ -381,5 +399,35 @@ describe('InstanceWrapper config fields', () => {
 		} finally {
 			vi.useRealTimers()
 		}
+	})
+
+	it('CompanionStaticConfigFields: keys secret fields by the secrets, and other fields by the config', () => {
+		interface WithSecrets extends InstanceTypes {
+			config: { host: string }
+			secrets: { password: string }
+		}
+		interface WithoutSecrets extends InstanceTypes {
+			config: { host: string }
+			secrets: undefined
+		}
+
+		const valid: CompanionStaticConfigFields<WithSecrets> = [
+			{ id: 'host', type: 'textinput', label: 'Host', width: 6 },
+			{ id: 'password', type: 'secret-text', label: 'Password', width: 6 },
+			{ id: 'anything', type: 'static-text', label: '', width: 12, value: '' },
+		]
+		const invalid: CompanionStaticConfigFields<WithSecrets> = [
+			// @ts-expect-error not a config key
+			{ id: 'typo', type: 'textinput', label: 'Host', width: 6 },
+			// @ts-expect-error a secret must be keyed by the secrets
+			{ id: 'host', type: 'secret-text', label: 'Host', width: 6 },
+		]
+		const noSecrets: CompanionStaticConfigFields<WithoutSecrets> = [
+			// @ts-expect-error there are no secrets
+			{ id: 'password', type: 'secret-text', label: 'Password', width: 6 },
+		]
+		const untyped: CompanionStaticConfigFields = [{ id: 'password', type: 'secret-text', label: 'Password', width: 6 }]
+
+		expect([valid, invalid, noSecrets, untyped].map((fields) => fields.length)).toEqual([3, 2, 1, 1])
 	})
 })

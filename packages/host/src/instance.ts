@@ -339,9 +339,10 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				for (const field of fields) {
 					if ('default' in field) {
 						if (field.type.startsWith('secret')) {
-							newSecrets[field.id] = field.default
+							// Cloned, so the module changing its config can't change the cached fields
+							newSecrets[field.id] = structuredClone(field.default)
 						} else {
-							newConfig[field.id] = field.default
+							newConfig[field.id] = structuredClone(field.default)
 						}
 					}
 				}
