@@ -393,9 +393,77 @@ export interface CompanionInputFieldCustomVariable<TKey extends string = string>
  * 	label: 'Device'
  * }
  * ```
+ *
+ * By default the value is a `host:port` string. Set `valueFormat: 'service'` to get a {@link CompanionBonjourService}
+ * instead, which says which query matched and includes the txt record.
  */
 export interface CompanionInputFieldBonjourDevice<TKey extends string = string> extends CompanionInputFieldBase<TKey> {
 	type: 'bonjour-device'
+
+	/**
+	 * The format of the value
+	 * - `address` (default): a `host:port` string
+	 * - `service`: a {@link CompanionBonjourService}. Read it with `parseBonjourDeviceValue`, which also converts a
+	 *   `host:port` value saved before switching: call it in an upgrade script too
+	 */
+	valueFormat?: 'address' | 'service'
+
+	/**
+	 * Only for `valueFormat: 'service'`.
+	 * An expression giving the identity of a service. Services with the same identity are shown as one choice, and the
+	 * selected value is matched to the discovered services by it.
+	 * The service is available as `$(service:name)`, `$(service:fqdn)`, `$(service:hostname)`, `$(service:type)`,
+	 * `$(service:protocol)` and `$(service:txt)`.
+	 *
+	 * This must not use the host or port, as they can change.
+	 * When several services have the same identity, the one from the first query in the manifest is used.
+	 *
+	 * Default: `$(service:fqdn)`, which makes each service its own choice.
+	 * Use `$(service:name)` to show a device which announces several types once.
+	 */
+	identityExpression?: string
+
+	/**
+	 * Only for `valueFormat: 'service'`.
+	 * An expression giving the label of a choice. It can use the same as `identityExpression`, plus `$(service:host)`
+	 * and `$(service:port)`.
+	 *
+	 * Default: `` `${$(service:name)} (${$(service:host)}:${$(service:port)})` ``
+	 *
+	 * ### Example
+	 * ```js
+	 * labelExpression: '`${$(service:name)} (${$(service:txt).model})`'
+	 * ```
+	 */
+	labelExpression?: string
+}
+
+/**
+ * The value of a `bonjour-device` field with `valueFormat: 'service'`.
+ *
+ * This is a snapshot of the service from when the user selected it. Companion does not update it when the device
+ * changes its txt record, so don't read live state from it.
+ *
+ * Connect using `host` and `port`, don't resolve `fqdn` or `hostname` yourself: mDNS doesn't work on every network,
+ * so a lookup when connecting can fail where the saved address works.
+ */
+// A type, not an interface, so it can be used in a JsonObject config
+export type CompanionBonjourService = {
+	/** The instance name, eg "Studio ATEM" */
+	name: string
+	/** The full name, eg "Studio ATEM._oca._udp.local". null when converted from a `host:port` value */
+	fqdn: string | null
+	/** The mDNS hostname, eg "atem-1234.local". For display, not for connecting. null when converted from a `host:port` value */
+	hostname: string | null
+	/** The type of the query it matched, eg "oca". When converted from a `host:port` value, the default given to `parseBonjourDeviceValue` */
+	type: string
+	/** The protocol of the query it matched. When converted from a `host:port` value, the default given to `parseBonjourDeviceValue` */
+	protocol: 'tcp' | 'udp'
+	/** The address to connect to */
+	host: string
+	port: number
+	/** The txt record. A key without a value is '' */
+	txt: Record<string, string>
 }
 
 /**
