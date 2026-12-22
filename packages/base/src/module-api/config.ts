@@ -1,72 +1,138 @@
+import type { z } from 'zod'
 import type { JsonObject } from '../common/json-value.js'
 import type { StringKeys } from '../util.js'
 import type { InstanceTypes } from './base.js'
-import type {
-	CompanionInputFieldBase,
-	CompanionInputFieldBonjourDevice,
-	CompanionInputFieldCheckbox,
-	CompanionInputFieldColor,
-	CompanionInputFieldDropdown,
-	CompanionInputFieldMultiDropdown,
-	CompanionInputFieldNumber,
-	CompanionInputFieldSecret,
-	CompanionInputFieldStaticText,
-	CompanionInputFieldTextInput,
-	DropdownChoice,
-} from './input.js'
+import type * as Schema from './fields/config-schema.js'
+import type { WithKey } from './fields/types.js'
+import type { DropdownChoice } from './input.js'
 
 /**
- * A configuration input field
+ * The properties shared by every config field
+ * @deprecated Use the type of a specific field, or `SomeCompanionConfigField`
  */
-export interface CompanionConfigField extends CompanionInputFieldBase {
-	width: number
+export type CompanionConfigField = Omit<z.infer<typeof Schema.configFieldSchema>, 'type'> & {
+	/** The type of this config field */
+	type: SomeCompanionConfigField['type']
 }
+
+/**
+ * A static un-editable line of text
+ *
+ * ### Example
+ * ```js
+ * {
+ * 	id: 'important-line',
+ * 	type: 'static-text',
+ * 	label: 'Important info',
+ * 	value: 'Some message here'
+ * }
+ * ```
+ */
+export type CompanionConfigFieldStaticText = z.infer<typeof Schema.configFieldStaticTextSchema>
+
+/**
+ * A colour picker config field
+ */
+export type CompanionConfigFieldColor<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldColorSchema>,
+	TKey
+>
+
+/**
+ * A text config field
+ */
+export type CompanionConfigFieldTextInput<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldTextInputSchema>,
+	TKey
+>
 
 /**
  * A dropdown config field
  */
-export interface CompanionConfigFieldDropdown<TKey extends string = string> extends CompanionInputFieldDropdown<TKey> {
-	/**
-	 * The choices are provided while the config panel is open, by calling `updateChoices` from `handleConfigPanel`.
-	 * The `choices` of the definition are not used.
-	 * As the choices only exist while the panel is open, the value is validated as if `allowCustom` were set.
-	 * Only supported for fields declared with the `ConfigFields` export.
-	 * Default: false
-	 */
-	dynamicChoices?: boolean
-}
+export type CompanionConfigFieldDropdown<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldDropdownSchema>,
+	TKey
+>
 
 /**
  * A multi-select dropdown config field
  */
-export interface CompanionConfigFieldMultiDropdown<
-	TKey extends string = string,
-> extends CompanionInputFieldMultiDropdown<TKey> {
-	/**
-	 * The choices are provided while the config panel is open, by calling `updateChoices` from `handleConfigPanel`.
-	 * The `choices` of the definition are not used.
-	 * As the choices only exist while the panel is open, the value is validated as if `allowCustom` were set.
-	 * Only supported for fields declared with the `ConfigFields` export.
-	 * Default: false
-	 */
-	dynamicChoices?: boolean
-}
+export type CompanionConfigFieldMultiDropdown<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldMultiDropdownSchema>,
+	TKey
+>
 
 /**
- * Some configuration input field
+ * A number config field
  */
-export type SomeCompanionConfigField<TKey extends string = string> = (
-	| CompanionInputFieldStaticText
-	| CompanionInputFieldColor<TKey>
-	| CompanionInputFieldTextInput<TKey>
+export type CompanionConfigFieldNumber<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldNumberSchema>,
+	TKey
+>
+
+/**
+ * A checkbox config field
+ */
+export type CompanionConfigFieldCheckbox<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldCheckboxSchema>,
+	TKey
+>
+
+/**
+ * A config field to list and select devices discovered with a bonjour query
+ *
+ * Note: Bonjour does not work in all environments, so the user is always able to select 'Manual' (null).
+ * You must make sure to handle this, we recommend using the `isVisibleExpression` to hide the manual input fields when a bonjour device is selected.
+ *
+ * ### Example
+ * ```js
+ * {
+ * 	id: 'my-device',
+ * 	type: 'bonjour-device',
+ * 	label: 'Device'
+ * }
+ * ```
+ *
+ * By default the value is a `host:port` string. Set `valueFormat: 'service'` to get a {@link CompanionBonjourService}
+ * instead, which says which query matched and includes the txt record.
+ */
+export type CompanionConfigFieldBonjourDevice<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldBonjourDeviceSchema>,
+	TKey
+>
+
+/**
+ * A text config field for secret values
+ *
+ * Note: the value for this will be in the secrets store, not the config store.
+ *
+ * ### Example
+ * ```js
+ * {
+ * 	id: 'password',
+ * 	type: 'secret-text',
+ * 	label: 'Password'
+ * }
+ * ```
+ */
+export type CompanionConfigFieldSecret<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldSecretSchema>,
+	TKey
+>
+
+/**
+ * Some configuration field
+ */
+export type SomeCompanionConfigField<TKey extends string = string> =
+	| CompanionConfigFieldStaticText
+	| CompanionConfigFieldColor<TKey>
+	| CompanionConfigFieldTextInput<TKey>
 	| CompanionConfigFieldDropdown<TKey>
 	| CompanionConfigFieldMultiDropdown<TKey>
-	| CompanionInputFieldNumber<TKey>
-	| CompanionInputFieldCheckbox<TKey>
-	| CompanionInputFieldBonjourDevice<TKey>
-	| CompanionInputFieldSecret<TKey>
-) &
-	CompanionConfigField
+	| CompanionConfigFieldNumber<TKey>
+	| CompanionConfigFieldCheckbox<TKey>
+	| CompanionConfigFieldBonjourDevice<TKey>
+	| CompanionConfigFieldSecret<TKey>
 
 /**
  * The config fields of a module, exported from the entrypoint as `ConfigFields`.

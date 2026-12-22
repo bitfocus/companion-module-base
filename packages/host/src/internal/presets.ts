@@ -8,8 +8,8 @@ import {
 	type CompanionPresetSection,
 	type JsonValue,
 } from '@companion-module/base'
+import { presetLocalVariableInputFieldSchema } from '@companion-module/base/host-api'
 import { elementSchema } from '../schema/elements.js'
-import { presetLocalVariableInputFieldSchema } from '../schema/options.js'
 import type { ActionManager } from './actions.js'
 import type { FeedbackManager } from './feedback.js'
 import { BANNED_PROPS } from './util.js'

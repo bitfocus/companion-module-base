@@ -3,20 +3,13 @@ import type {
 	Expect,
 	// eslint-disable-next-line n/no-missing-import
 } from 'type-testing'
+import type { z } from 'zod'
 import type { JsonValue } from '../../common/json-value.js'
 import type { CompanionActionSchemaWithoutResult, CompanionActionSchemaWithResult } from '../action.js'
 import type { InstanceTypes } from '../base.js'
 import type { CompanionFeedbackButtonStyleResult, CompanionFeedbackSchema } from '../feedback.js'
-import type {
-	CompanionInputFieldCheckbox,
-	CompanionInputFieldColor,
-	CompanionInputFieldDropdown,
-	CompanionInputFieldMultiDropdown,
-	CompanionInputFieldNumber,
-	CompanionInputFieldTextInput,
-	CompanionOptionValues,
-	ExpressionOrValue,
-} from '../input.js'
+import type { presetLocalVariableInputFieldSchema } from '../fields/input-schema.js'
+import type { CompanionOptionValues, ExpressionOrValue } from '../input.js'
 import type { CompanionButtonStyleProps } from '../style.js'
 import type { CompanionVariableValue } from '../variable.js'
 import type { CompanionLayeredButtonPresetDefinition } from './definition-graphics.js'
@@ -430,30 +423,11 @@ export interface CompanionSimplePresetLocalVariable extends CompanionPresetLocal
 	input?: CompanionPresetLocalVariableInputField
 }
 
-/** The properties of an input field which are not applicable to a preset local variable input */
-type PresetLocalVariableInputFieldOmittedKeys =
-	| 'id'
-	| 'default'
-	| 'isVisibleExpression'
-	| 'allowInvalidValues'
-	| 'disableAutoExpression'
-	| 'expressionDescription'
-	| 'useVariables'
-
-/** Flatten a type, so that editors show the resulting properties instead of the type expression */
-type Simplify<T> = { [K in keyof T]: T[K] } & {}
-
 /**
  * An input field for editing a preset local variable.
  * As for actions and feedbacks, without `id` or `default`, as the `variableName` and `startupValue` are used.
  */
-export type CompanionPresetLocalVariableInputField =
-	| Simplify<Omit<CompanionInputFieldTextInput, PresetLocalVariableInputFieldOmittedKeys>>
-	| Simplify<Omit<CompanionInputFieldDropdown, PresetLocalVariableInputFieldOmittedKeys>>
-	| Simplify<Omit<CompanionInputFieldMultiDropdown, PresetLocalVariableInputFieldOmittedKeys>>
-	| Simplify<Omit<CompanionInputFieldNumber, PresetLocalVariableInputFieldOmittedKeys>>
-	| Simplify<Omit<CompanionInputFieldCheckbox, PresetLocalVariableInputFieldOmittedKeys>>
-	| Simplify<Omit<CompanionInputFieldColor, PresetLocalVariableInputFieldOmittedKeys>>
+export type CompanionPresetLocalVariableInputField = z.infer<typeof presetLocalVariableInputFieldSchema>
 
 /**
  * The configuration of an expression local variable in a preset

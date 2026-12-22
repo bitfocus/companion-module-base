@@ -4,9 +4,9 @@ import {
 	type CompanionGraphicsCompositeElementDefinition,
 	type CompanionGraphicsCompositeElementDefinitions,
 } from '@companion-module/base'
+import { feedbackInputFieldSchema } from '@companion-module/base/host-api'
 import type { AssertCoversKeys } from '../schema/common.js'
 import { elementSchema } from '../schema/elements.js'
-import { inputFieldSchema } from '../schema/options.js'
 import { BANNED_PROPS } from './util.js'
 
 const logger = createModuleLogger('CompositeElementDefinitionsManager')
@@ -16,7 +16,7 @@ const definitionSchema = z.object({
 	name: z.string().min(1),
 	sortName: z.string().min(1).optional(),
 	description: z.string().optional(),
-	options: z.array(inputFieldSchema),
+	options: z.array(feedbackInputFieldSchema),
 	elements: z.array(elementSchema),
 }) satisfies z.ZodType<CompanionGraphicsCompositeElementDefinition>
 true satisfies AssertCoversKeys<typeof definitionSchema, CompanionGraphicsCompositeElementDefinition>
