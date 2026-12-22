@@ -33,8 +33,12 @@ const configFieldCommonShape = {
 	 * You can access a value of the config using `$(options:some_field_id)`.
 	 */
 	isVisibleExpression: z.string().optional(),
-	/** The width of the field, in a 12 column grid */
-	width: z.number(),
+	/**
+	 * The width of the field, in a 12 column grid.
+	 * Only used by the legacy layout, when `disableNewConfigLayout` is set. The new layout ignores it, except for wrapping
+	 * long `static-text` fields when it is unset or more than 6.
+	 */
+	width: z.number().optional(),
 }
 
 /** The properties of a dropdown config field, whose choices can be provided while the config panel is open */

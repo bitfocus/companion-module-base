@@ -24,8 +24,7 @@ export type CompanionConfigField = Omit<z.infer<typeof Schema.configFieldSchema>
  * 	id: 'important-line',
  * 	type: 'static-text',
  * 	label: 'Important info',
- * 	value: 'Some message here',
- * 	width: 12,
+ * 	value: 'Some message here'
  * }
  * ```
  */
@@ -90,8 +89,7 @@ export type CompanionConfigFieldCheckbox<TKey extends string = string> = WithKey
  * {
  * 	id: 'my-device',
  * 	type: 'bonjour-device',
- * 	label: 'Device',
- * 	width: 6,
+ * 	label: 'Device'
  * }
  * ```
  *
@@ -113,8 +111,7 @@ export type CompanionConfigFieldBonjourDevice<TKey extends string = string> = Wi
  * {
  * 	id: 'password',
  * 	type: 'secret-text',
- * 	label: 'Password',
- * 	width: 6,
+ * 	label: 'Password'
  * }
  * ```
  */
