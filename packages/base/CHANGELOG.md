@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.3.0](https://github.com/bitfocus/companion-module-base/compare/companion-module-base-v2.2.2...companion-module-base-v2.3.0) (2026-12-23)
+
+
+### Features
+
+* add a button config field, handled by the config panel session ([#298](https://github.com/bitfocus/companion-module-base/issues/298)) ([b281b66](https://github.com/bitfocus/companion-module-base/commit/b281b66318b04f33333ad80b4a48cfe0120068be))
+* add a tls-trust config field, and a TLS verifier for trusting self-signed certificates ([#299](https://github.com/bitfocus/companion-module-base/issues/299)) ([449503d](https://github.com/bitfocus/companion-module-base/commit/449503dcdb1a00722622d36366539ac52453dca8)), refs [#294](https://github.com/bitfocus/companion-module-base/issues/294)
+* add executionTimeout for actions ([8ffed90](https://github.com/bitfocus/companion-module-base/commit/8ffed90295e19ba121e436fe69ec0b156ee32083))
+* add expression local variables to presets ([1bfaff1](https://github.com/bitfocus/companion-module-base/commit/1bfaff156f8c6d65a73dbf257011412a065d82de))
+* add keepalive_delay option to TCPHelper ([7315548](https://github.com/bitfocus/companion-module-base/commit/7315548604052c23888d3c1c3bf41335ce945ce2))
+* allow preset local variables to define an input field ([#292](https://github.com/bitfocus/companion-module-base/issues/292)) ([0cf415a](https://github.com/bitfocus/companion-module-base/commit/0cf415a49fb20f72656c3a4461c7a33f644c3c7e))
+* bonjour-device field can give the discovered service as an object ([#297](https://github.com/bitfocus/companion-module-base/issues/297)) ([a0b3206](https://github.com/bitfocus/companion-module-base/commit/a0b32068fc868a8aad6c68f8c572a14a03693060)), refs [#231](https://github.com/bitfocus/companion-module-base/issues/231)
+* define the input and config fields as zod schemas ([64b5150](https://github.com/bitfocus/companion-module-base/commit/64b5150e9e3233f10b763ced395f8ea8b9289c7e))
+* make the width of config fields optional ([4fb5ff1](https://github.com/bitfocus/companion-module-base/commit/4fb5ff1dedbaea0a8335342c015855c1776d34bc))
+* static ConfigFields and config panel sessions ([#295](https://github.com/bitfocus/companion-module-base/issues/295)) ([f2a5e21](https://github.com/bitfocus/companion-module-base/commit/f2a5e21190204f33a70ef124724dbf893ac50a9e))
+
 ## [2.2.2](https://github.com/bitfocus/companion-module-base/compare/companion-module-base-v2.2.1...companion-module-base-v2.2.2) (2026-10-25)
 
 
