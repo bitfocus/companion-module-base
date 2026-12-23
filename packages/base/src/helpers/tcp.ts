@@ -18,6 +18,7 @@
 import { EventEmitter } from 'events'
 import net from 'net'
 import { InstanceStatus } from '../module-api/enums.js'
+import type { TlsVerifier } from './tls.js'
 import { formatHostPort } from './util.js'
 
 export type TCPStatuses =
@@ -50,6 +51,12 @@ export interface TCPHelperOptions {
 	 * When unset, the operating system default is used (often 2 hours)
 	 */
 	keepalive_delay?: number
+	/**
+	 * Connect with TLS, accepting only the certificates trusted by this verifier, from `createTlsVerifier`.
+	 * The `connect` event and the Ok status only happen once the certificate is trusted. An untrusted certificate is an
+	 * error, and the connection is retried as for any other error.
+	 */
+	tls?: TlsVerifier
 }
 
 /**
@@ -84,8 +91,9 @@ export interface TCPHelperOptions {
 export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 	readonly #host: string
 	readonly #port: number
-	readonly _socket: net.Socket
-	readonly #options: Required<Omit<TCPHelperOptions, 'keepalive_delay'>>
+	#socket: net.Socket
+	readonly #options: Required<Omit<TCPHelperOptions, 'keepalive_delay' | 'tls'>> &
+		Pick<TCPHelperOptions, 'keepalive_delay' | 'tls'>
 
 	#connected = false
 	#connecting = false
@@ -93,6 +101,13 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 	#lastStatus: InstanceStatus | undefined
 	#reconnectTimer: NodeJS.Timeout | undefined
 	#missingErrorHandlerTimer: NodeJS.Timeout | undefined
+
+	/**
+	 * The socket of the current connection. With the `tls` option, each connection has a new one
+	 */
+	get _socket(): net.Socket {
+		return this.#socket
+	}
 
 	/**
 	 * Returns whether the socket is currently connected and ready for sending.
@@ -137,54 +152,9 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 			...options,
 		}
 
-		this._socket = new net.Socket()
-		this._socket.setKeepAlive(true, options?.keepalive_delay)
-		this._socket.setNoDelay(true)
-
-		this._socket.on('error', (err) => {
-			this.#connecting = false
-			this.#connected = false
-
-			if (this.#options.reconnect) {
-				this.#queueReconnect()
-			}
-
-			this.#new_status(InstanceStatus.UnknownError, err.message)
-			this.emit('error', err)
-		})
-
-		this._socket.on('ready', () => {
-			this.#connected = true
-			this.#connecting = false
-
-			this.#new_status(InstanceStatus.Ok)
-			this.emit('connect')
-		})
-
-		this._socket.on('end', () => {
-			this.#connected = false
-			this.#new_status(InstanceStatus.Disconnected)
-
-			if (!this.#connecting && this.#options.reconnect) {
-				this.#queueReconnect()
-			}
-
-			this.emit('end')
-		})
-
-		this._socket.on('data', (data) => this.emit('data', data))
-		this._socket.on('drain', () => this.emit('drain'))
-
-		// Safety net: if 'end' fired while #connecting was true, reconnect was skipped there.
-		// 'close' is the last event emitted by the socket, so queue reconnect here if needed.
-		this._socket.on('close', () => {
-			if (this.#destroyed) return
-			if (this.#reconnectTimer !== undefined) return
-			if (this.#options.reconnect) {
-				this.#connecting = false
-				this.#queueReconnect()
-			}
-		})
+		// With tls, each connection makes its own socket. This one is never connected
+		this.#socket = new net.Socket()
+		if (!this.#options.tls) this.#setupSocket(this.#socket, 'ready')
 
 		// Let caller install event handlers first
 		setImmediate(() => {
@@ -198,6 +168,62 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 				console.error(`Danger: TCP client for ${formatHostPort(this.#host, this.#port)} is missing an error handler!`)
 			}
 		}, 5000)
+	}
+
+	#setupSocket(socket: net.Socket, connectedEvent: 'ready' | 'secureConnect'): void {
+		socket.setKeepAlive(true, this.#options.keepalive_delay)
+		socket.setNoDelay(true)
+
+		// With tls, a replaced socket can still emit events, which must be ignored
+		const on = (event: string, listener: (...args: any[]) => void) =>
+			socket.on(event, (...args: any[]) => {
+				if (socket === this.#socket) listener(...args)
+			})
+
+		on('error', (err: Error) => {
+			this.#connecting = false
+			this.#connected = false
+
+			if (this.#options.reconnect) {
+				this.#queueReconnect()
+			}
+
+			this.#new_status(InstanceStatus.UnknownError, err.message)
+			this.emit('error', err)
+		})
+
+		on(connectedEvent, () => {
+			this.#connected = true
+			this.#connecting = false
+
+			this.#new_status(InstanceStatus.Ok)
+			this.emit('connect')
+		})
+
+		on('end', () => {
+			this.#connected = false
+			this.#new_status(InstanceStatus.Disconnected)
+
+			if (!this.#connecting && this.#options.reconnect) {
+				this.#queueReconnect()
+			}
+
+			this.emit('end')
+		})
+
+		on('data', (data) => this.emit('data', data))
+		on('drain', () => this.emit('drain'))
+
+		// Safety net: if 'end' fired while #connecting was true, reconnect was skipped there.
+		// 'close' is the last event emitted by the socket, so queue reconnect here if needed.
+		on('close', () => {
+			if (this.#destroyed) return
+			if (this.#reconnectTimer !== undefined) return
+			if (this.#options.reconnect) {
+				this.#connecting = false
+				this.#queueReconnect()
+			}
+		})
 	}
 
 	/**
@@ -214,7 +240,31 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 		if (this.#connecting) return false
 
 		this.#connecting = true
-		this._socket.connect(this.#port, this.#host)
+		if (this.#options.tls) {
+			// A TLS socket can't be reconnected, so each connection gets a new one
+			const oldSocket = this.#socket
+			// A manual connect replaces a retry which was waiting
+			if (this.#reconnectTimer !== undefined) {
+				clearTimeout(this.#reconnectTimer)
+				this.#reconnectTimer = undefined
+			}
+			if (this.#connected) {
+				this.#connected = false
+				this.#new_status(InstanceStatus.Connecting)
+			}
+			oldSocket.removeAllListeners()
+			oldSocket.on('error', () => null)
+			oldSocket.destroy()
+
+			this.#socket = this.#options.tls.connect({
+				host: this.#host,
+				port: this.#port,
+				servername: net.isIP(this.#host) ? undefined : this.#host,
+			})
+			this.#setupSocket(this.#socket, 'secureConnect')
+		} else {
+			this.#socket.connect(this.#port, this.#host)
+		}
 		return true
 	}
 
@@ -237,13 +287,17 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 			return false
 		}
 
-		this._socket.write(message, (error) => {
+		const socket = this.#socket
+		socket.write(message, (error) => {
 			if (!error) return
 
-			this.#connected = false
+			// With tls, the socket may have been replaced since, and the failure doesn't belong to its successor
+			if (socket === this.#socket) {
+				this.#connected = false
+				this.#new_status(InstanceStatus.UnknownError, error.message)
+			}
 
 			// Unhandled socket error
-			this.#new_status(InstanceStatus.UnknownError, error.message)
 			this.emit('error', error)
 		})
 
@@ -271,13 +325,15 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 			return false
 		}
 
+		const socket = this.#socket
 		await new Promise<void>((resolve, reject) => {
-			this._socket.write(message, (error) => {
+			socket.write(message, (error) => {
 				if (error) {
-					this.#connected = false
-
-					// Unhandled socket error
-					this.#new_status(InstanceStatus.UnknownError, error.message)
+					// With tls, the socket may have been replaced since, and the failure doesn't belong to its successor
+					if (socket === this.#socket) {
+						this.#connected = false
+						this.#new_status(InstanceStatus.UnknownError, error.message)
+					}
 
 					// Note: Don't emit error, as there is a listener for the event (the promise)
 

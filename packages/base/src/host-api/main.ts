@@ -4,4 +4,4 @@ export {
 	feedbackInputFieldSchema,
 	presetLocalVariableInputFieldSchema,
 } from '../module-api/fields/input-schema.js'
-export { configFieldSchema } from '../module-api/fields/config-schema.js'
+export { configFieldSchema, tlsTrustValueSchema } from '../module-api/fields/config-schema.js'

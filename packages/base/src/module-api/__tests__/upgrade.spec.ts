@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+	CreateTlsTrustUpgradeScript,
 	CreateUseActionResultStoreUpgradeScript,
 	FixupBooleanOrVariablesValueToExpressions,
 	FixupNumericOrVariablesValueToExpressions,
@@ -333,5 +334,64 @@ describe('CreateUseActionResultStoreUpgradeScript', () => {
 
 		expect(result.updatedActions).toEqual([])
 		expect(action.storeResult).toBeUndefined()
+	})
+})
+
+describe('CreateTlsTrustUpgradeScript', () => {
+	function runScript(options: Parameters<typeof CreateTlsTrustUpgradeScript>[0], config: any) {
+		const script = CreateTlsTrustUpgradeScript<any>(options)
+		return script({ currentConfig: {} }, { config, secrets: null, actions: [], feedbacks: [] })
+	}
+
+	it('makes a connection which never verified accept any certificate', () => {
+		const result = runScript({ toField: 'tlsTrust' }, { host: '1.2.3.4' })
+
+		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tlsTrust: { mode: 'any' } })
+	})
+
+	it.each([
+		['verify', true, 'verify'],
+		['verify', false, 'any'],
+		['verify', undefined, 'any'],
+		['ignore', true, 'any'],
+		['ignore', false, 'verify'],
+		[undefined, true, 'verify'],
+	] as const)('converts a %s checkbox of %s to %s', (fromFieldMeaning, checked, mode) => {
+		const result = runScript(
+			{ toField: 'tlsTrust', fromField: 'oldCheckbox', fromFieldMeaning },
+			{ host: '1.2.3.4', oldCheckbox: checked },
+		)
+
+		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tlsTrust: { mode } })
+	})
+
+	it.each([
+		[true, 'verify'],
+		[false, 'any'],
+	] as const)('treats a missing checkbox as %s when that is its default', (fromFieldDefault, mode) => {
+		const result = runScript({ toField: 'tlsTrust', fromField: 'oldCheckbox', fromFieldDefault }, { host: '1.2.3.4' })
+
+		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tlsTrust: { mode } })
+	})
+
+	it.each([
+		[true, 'verify'],
+		[false, 'any'],
+	] as const)('replaces a checkbox of %s with the same id by %s', (checked, mode) => {
+		const result = runScript({ toField: 'tls', fromField: 'tls' }, { host: '1.2.3.4', tls: checked })
+
+		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tls: { mode } })
+	})
+
+	it('leaves a connection which already has a value', () => {
+		const config = { tlsTrust: { mode: 'verify' }, oldCheckbox: false }
+		const result = runScript({ toField: 'tlsTrust', fromField: 'oldCheckbox' }, config)
+
+		expect(result.updatedConfig).toBeNull()
+		expect(config).toEqual({ tlsTrust: { mode: 'verify' }, oldCheckbox: false })
+	})
+
+	it('does nothing without a config', () => {
+		expect(runScript({ toField: 'tlsTrust' }, null).updatedConfig).toBeNull()
 	})
 })

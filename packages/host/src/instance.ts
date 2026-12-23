@@ -5,6 +5,7 @@ import {
 	type CompanionHTTPResponse,
 	type CompanionOptionValues,
 	type CompanionStaticUpgradeScript,
+	type CompanionUntrustedCertificate,
 	type CompanionVariableDefinition,
 	type CompanionVariableValue,
 	type InstanceBase,
@@ -59,6 +60,16 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	/** Runs the config panel sessions, when the module has static fields and a handleConfigPanel */
 	readonly #configPanel: ConfigPanelSessionRunner | null
 
+	/** The last certificate reported to the host for each `tls-trust` field, as JSON. Missing when none is reported */
+	/**
+	 * The last report sent for each tls-trust field, as json, or null once cleared. A field with no entry has had its
+	 * value changed since, so its next report is always sent, as an earlier one may have crossed the change
+	 */
+	readonly #reportedCertificates = new Map<string, string | null>()
+	/** The value of each tls-trust field Companion last knew of, as json */
+	readonly #trustValues = new Map<string, string>()
+	#warnedLegacyTlsTrust = false
+
 	constructor(
 		id: string,
 		host: ModuleHostContext<TManifest['config'], TManifest['secrets']>,
@@ -93,9 +104,15 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			upgradeScripts,
 
 			saveConfig: (newConfig, newSecrets) => {
-				if (newConfig) this.#lastConfig = newConfig
+				if (newConfig) {
+					this.#forgetReportsOfChangedFields(newConfig)
+					this.#lastConfig = newConfig
+				}
 				if (newSecrets) this.#lastSecrets = newSecrets
 				this.#host.saveConfig(newConfig, newSecrets)
+			},
+			reportUntrustedCertificate: (fieldId, certificate) => {
+				this.#reportUntrustedCertificate(fieldId, certificate)
 			},
 			updateStatus: (status, message) => {
 				this.#host.setStatus(status, message)
@@ -339,6 +356,8 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			this.#lastConfig = msg.config as any
 			this.#lastSecrets = msg.secrets as any
 			this.#instanceContext.label = msg.label
+			// The config may have changed since an earlier init, so send each report again
+			this.#reportedCertificates.clear()
 
 			// Create initial config object
 			if (msg.isFirstInit) {
@@ -346,7 +365,9 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				const newSecrets: any = {}
 				const fields = this.#getConfigFields()
 				for (const field of fields) {
-					if ('default' in field) {
+					if (field.type === 'tls-trust') {
+						newConfig[field.id] = { mode: 'verify' }
+					} else if ('default' in field) {
 						if (field.type.startsWith('secret')) {
 							// Cloned, so the module changing its config can't change the cached fields
 							newSecrets[field.id] = structuredClone(field.default)
@@ -380,6 +401,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 			// Now we can initialise the module
 			try {
+				this.#forgetReportsOfChangedFields(this.#lastConfig)
 				await this.#instance.init(this.#lastConfig, !!msg.isFirstInit, this.#lastSecrets)
 
 				this.#initialized = true
@@ -422,6 +444,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 			process.title = label
 
+			this.#forgetReportsOfChangedFields(config)
 			this.#instanceContext.label = label
 			this.#lastConfig = config
 			this.#lastSecrets = secrets
@@ -477,10 +500,45 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 		const rawFields = this.#instance.getConfigFields?.() ?? []
 
+		if (!this.#warnedLegacyTlsTrust && rawFields.some(isTlsTrust)) {
+			this.#warnedLegacyTlsTrust = true
+			this.#logger.warn(`tls-trust config fields are only supported in the ConfigFields export. They are ignored`)
+		}
+
 		// dynamicChoices and buttons need a config panel session, which these modules don't get
 		return this.#sanitiseConfigFields(rawFields)
-			.filter((field) => !isButton(field))
+			.filter((field) => !isButton(field) && !isTlsTrust(field))
 			.map(withoutDynamicChoices)
+	}
+
+	/**
+	 * Companion forgets the report of a field whose value changed, whoever changed it, so a repeat of it must be sent
+	 * again
+	 */
+	#forgetReportsOfChangedFields(config: TManifest['config']): void {
+		for (const field of this.#staticConfigFields ?? []) {
+			if (!isTlsTrust(field)) continue
+
+			// Compared as json, as the module may have changed the config object Companion's value was in
+			const json = JSON.stringify(config[field.id])
+			if (json !== this.#trustValues.get(field.id)) this.#reportedCertificates.delete(field.id)
+			this.#trustValues.set(field.id, json)
+		}
+	}
+
+	#reportUntrustedCertificate(fieldId: string, certificate: CompanionUntrustedCertificate | null): void {
+		if (!this.#staticConfigFields?.some((field) => isTlsTrust(field) && field.id === fieldId)) {
+			this.#logger.warn(`Ignoring a certificate report for "${fieldId}", which is not a tls-trust config field`)
+			return
+		}
+
+		// Modules retry connecting often, so only tell the host about changes
+		const json = certificate ? JSON.stringify(certificate) : null
+		if (this.#reportedCertificates.has(fieldId) && this.#reportedCertificates.get(fieldId) === json) return
+
+		// Remembered once sent, so a report which failed is sent again
+		this.#host.reportUntrustedCertificate(fieldId, certificate && structuredClone(certificate))
+		this.#reportedCertificates.set(fieldId, json)
 	}
 
 	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {
@@ -606,6 +664,10 @@ function hasDynamicChoices(field: SomeCompanionConfigField): boolean {
 
 function isButton(field: SomeCompanionConfigField): boolean {
 	return field.type === 'button'
+}
+
+function isTlsTrust(field: SomeCompanionConfigField): boolean {
+	return field.type === 'tls-trust'
 }
 
 function withoutDynamicChoices(field: SomeCompanionConfigField): SomeCompanionConfigField {

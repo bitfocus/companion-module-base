@@ -1,4 +1,5 @@
 import type { JsonObject, JsonValue } from '../common/json-value.js'
+import type { CompanionTlsTrustValue } from './config.js'
 import type { CompanionFeedbackButtonStyleResult } from './feedback.js'
 import type { ExpressionOrValue } from './input.js'
 
@@ -286,6 +287,71 @@ export function CreateUseActionResultStoreUpgradeScript<
 			updatedConfig: null,
 			updatedSecrets: null,
 			updatedActions: changedActions,
+			updatedFeedbacks: [],
+		}
+	}
+}
+
+export interface CompanionTlsTrustUpgradeOptions {
+	/** The id of the `tls-trust` field to set */
+	toField: string
+	/**
+	 * The id of an existing checkbox which turned certificate verification on or off, to convert. It is removed.
+	 * Leave it out for a module which never verified certificates
+	 */
+	fromField?: string
+	/**
+	 * What a checked `fromField` meant: `verify` for a checkbox like `rejectUnauthorized`, `ignore` for one like
+	 * `ignoreCertificates`.
+	 * Default: `verify`
+	 */
+	fromFieldMeaning?: 'verify' | 'ignore'
+	/**
+	 * Whether `fromField` was checked when it is missing from a config, such as one saved before it was added.
+	 * Set this to the default of the checkbox.
+	 * Default: `false`
+	 */
+	fromFieldDefault?: boolean
+}
+
+/**
+ * A helper script to add a `tls-trust` field to the config of existing connections, keeping how they behaved:
+ * - with `fromField`, a checkbox which verified certificates becomes `{ mode: 'verify' }`, and one which didn't becomes
+ *   `{ mode: 'any' }`
+ * - without it, for a module which never verified certificates, the field becomes `{ mode: 'any' }`
+ *
+ * Upgrade scripts only run for existing connections, so new connections start with `{ mode: 'verify' }`.
+ * Connections which already have a value for the field are left alone. `toField` may be the id of `fromField`, to
+ * replace the checkbox with the field.
+ */
+export function CreateTlsTrustUpgradeScript<
+	TConfig extends JsonObject,
+	TSecrets extends JsonObject | undefined = undefined,
+>(options: CompanionTlsTrustUpgradeOptions): CompanionStaticUpgradeScript<TConfig, TSecrets> {
+	return (_context, props) => {
+		const config: JsonObject | null = props.config
+		const existing = config?.[options.toField]
+		// When replacing the checkbox, its value is still the old boolean
+		const isOldCheckbox = options.toField === options.fromField && typeof existing === 'boolean'
+		if (!config || (existing !== undefined && !isOldCheckbox)) {
+			return { updatedConfig: null, updatedSecrets: null, updatedActions: [], updatedFeedbacks: [] }
+		}
+
+		let verify = false
+		if (options.fromField !== undefined) {
+			const fromValue = config[options.fromField]
+			const checked = fromValue === undefined ? (options.fromFieldDefault ?? false) : !!fromValue
+			verify = (options.fromFieldMeaning ?? 'verify') === 'verify' ? checked : !checked
+			delete config[options.fromField]
+		}
+
+		const value: CompanionTlsTrustValue = verify ? { mode: 'verify' } : { mode: 'any' }
+		config[options.toField] = value
+
+		return {
+			updatedConfig: config as TConfig,
+			updatedSecrets: null,
+			updatedActions: [],
 			updatedFeedbacks: [],
 		}
 	}

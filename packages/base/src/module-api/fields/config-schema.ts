@@ -155,6 +155,11 @@ export const configFieldButtonSchema = z.object({
 	disabledWhileDirty: z.boolean().optional(),
 })
 
+export const configFieldTlsTrustSchema = z.object({
+	...configFieldCommonShape,
+	type: z.literal('tls-trust'),
+})
+
 export const configFieldSecretSchema = z.object({
 	...configFieldCommonShape,
 	type: z.literal('secret-text'),
@@ -173,5 +178,29 @@ export const configFieldSchema = z.discriminatedUnion('type', [
 	configFieldCheckboxSchema,
 	configFieldBonjourDeviceSchema,
 	configFieldButtonSchema,
+	configFieldTlsTrustSchema,
 	configFieldSecretSchema,
+])
+
+/** A SHA-256 hash, as lowercase hex */
+const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/)
+
+/** The value of a `tls-trust` config field */
+export const tlsTrustValueSchema = z.discriminatedUnion('mode', [
+	/** Only accept certificates which pass normal verification */
+	z.object({ mode: z.literal('verify') }),
+	/** Also accept a certificate with this public key, whatever its hostname, expiry and issuer */
+	z.object({
+		mode: z.literal('pinned'),
+		/** The SHA-256 of the public key of the certificate (SPKI DER). This is what is enforced */
+		publicKey: sha256HexSchema,
+		/** The SHA-256 of the whole certificate (DER), as shown by browsers. For the user to check */
+		fingerprint: sha256HexSchema,
+		/** The subject of the certificate, for the user */
+		subject: z.string().optional(),
+		/** The `host:port` the certificate was trusted for, for the user */
+		approvedFor: z.string().optional(),
+	}),
+	/** Accept any certificate. This is insecure */
+	z.object({ mode: z.literal('any') }),
 ])

@@ -15,6 +15,7 @@ import type {
 	CompanionPresetSection,
 	CompanionRecordedAction,
 	CompanionStaticUpgradeScript,
+	CompanionUntrustedCertificate,
 	CompanionVariableDefinitions,
 	InstanceStatus,
 	InstanceTypes,
@@ -35,6 +36,7 @@ export interface InstanceContext<TManifest extends InstanceTypes> extends Instan
 	readonly upgradeScripts: CompanionStaticUpgradeScript<TManifest['config'], TManifest['secrets']>[]
 
 	saveConfig: (config: TManifest['config'] | undefined, secrets: TManifest['secrets'] | undefined) => void
+	reportUntrustedCertificate: (fieldId: string, certificate: CompanionUntrustedCertificate | null) => void
 	updateStatus(status: InstanceStatus, message: string | null): void
 	oscSend(host: string, port: number, path: string, args: OSCSomeArguments): void
 
