@@ -1,5 +1,6 @@
 import {
 	createModuleLogger,
+	type CompanionConfigPanelButtonHandler,
 	type CompanionConfigPanelContext,
 	type DropdownChoice,
 	type SomeCompanionConfigField,
@@ -14,11 +15,22 @@ export const CONFIG_PANEL_LEAK_THRESHOLD = 10000
 
 type ConfigPanelHandler = (ctx: CompanionConfigPanelContext<any>) => void | Promise<void>
 
+/** One registration of a button handler. Compared by identity, as the same handler can be registered again */
+interface ButtonRegistration {
+	readonly handler: CompanionConfigPanelButtonHandler
+}
+
 interface ConfigPanelSession {
 	readonly id: number
 	readonly controller: AbortController
 	readonly pendingChoices: Map<string, DropdownChoice[]>
 	readonly pendingText: Map<string, string>
+	/** The registered handlers of the buttons, by field id */
+	readonly buttonHandlers: Map<string, ButtonRegistration>
+	/** The buttons with a press running */
+	readonly runningPresses: Set<string>
+	/** Whether the registered buttons changed since the last batch */
+	buttonsChanged: boolean
 	flushTimer: NodeJS.Timeout | null
 	/** When the session was aborted, or null while it is running */
 	abortedAt: number | null
@@ -57,6 +69,9 @@ export class ConfigPanelSessionRunner {
 			controller: new AbortController(),
 			pendingChoices: new Map(),
 			pendingText: new Map(),
+			buttonHandlers: new Map(),
+			runningPresses: new Set(),
+			buttonsChanged: false,
 			flushTimer: null,
 			abortedAt: null,
 			leakReported: false,
@@ -93,6 +108,34 @@ export class ConfigPanelSessionRunner {
 				session.pendingText.set(fieldId, String(text))
 				this.#scheduleFlush(session)
 			},
+			onButtonPress: (fieldId, handler) => {
+				const noop = (): void => {}
+				if (this.#isEnded(session, 'onButtonPress')) return noop
+
+				const field = this.#fields.get(fieldId)
+				if (field?.type !== 'button') {
+					this.#logger.warn(`onButtonPress: "${fieldId}" is not a button field`)
+					return noop
+				}
+				if (typeof handler !== 'function') {
+					this.#logger.warn(`onButtonPress: the handler for "${fieldId}" is not a function`)
+					return noop
+				}
+
+				const registration: ButtonRegistration = { handler }
+				session.buttonHandlers.set(fieldId, registration)
+				session.buttonsChanged = true
+				this.#scheduleFlush(session)
+
+				return () => {
+					// A replaced handler must not remove its replacement
+					if (session.buttonHandlers.get(fieldId) !== registration) return
+
+					session.buttonHandlers.delete(fieldId)
+					session.buttonsChanged = true
+					this.#scheduleFlush(session)
+				}
+			},
 		}
 
 		try {
@@ -108,6 +151,26 @@ export class ConfigPanelSessionRunner {
 		if (this.#session?.id !== sessionId) return
 
 		this.#abort()
+	}
+
+	/**
+	 * A button of the config panel has been pressed. Resolves once the handler has completed
+	 * @throws if the session is not running, the button has no handler or a press of it is still running, or the handler fails
+	 */
+	async pressButton(sessionId: number, fieldId: string): Promise<void> {
+		const session = this.#session
+		if (session?.id !== sessionId) throw new Error(`Config panel session ${sessionId} is not running`)
+
+		const handler = session.buttonHandlers.get(fieldId)?.handler
+		if (!handler) throw new Error(`The button "${fieldId}" has no handler`)
+		if (session.runningPresses.has(fieldId)) throw new Error(`The button "${fieldId}" is already running`)
+
+		session.runningPresses.add(fieldId)
+		try {
+			await handler({ signal: session.controller.signal })
+		} finally {
+			session.runningPresses.delete(fieldId)
+		}
 	}
 
 	/** End any running session, as the module is being destroyed */
@@ -153,9 +216,11 @@ export class ConfigPanelSessionRunner {
 				sessionId: session.id,
 				choices: Object.fromEntries(session.pendingChoices),
 				text: Object.fromEntries(session.pendingText),
+				buttons: session.buttonsChanged ? Array.from(session.buttonHandlers.keys()) : null,
 			}
 			session.pendingChoices.clear()
 			session.pendingText.clear()
+			session.buttonsChanged = false
 
 			this.#send(update)
 		}, CONFIG_PANEL_FLUSH_INTERVAL)

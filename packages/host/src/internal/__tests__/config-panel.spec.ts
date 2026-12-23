@@ -9,6 +9,8 @@ const fields: SomeCompanionConfigField[] = [
 	{ id: 'inputs', type: 'multidropdown', label: 'Inputs', width: 6, choices: [], default: [], dynamicChoices: true },
 	{ id: 'mode', type: 'dropdown', label: 'Mode', width: 6, choices: [], default: '' },
 	{ id: 'host', type: 'textinput', label: 'Host', width: 6 },
+	{ id: 'rescan', type: 'button', label: 'Rescan' },
+	{ id: 'refresh', type: 'button', label: 'Refresh', disabledWhileDirty: true },
 ]
 
 describe('ConfigPanelSessionRunner', () => {
@@ -72,7 +74,7 @@ describe('ConfigPanelSessionRunner', () => {
 
 		contexts[0].updateText('info', 'still running')
 		await vi.runAllTimersAsync()
-		expect(send).toHaveBeenCalledWith({ sessionId: 2, choices: {}, text: { info: 'still running' } })
+		expect(send).toHaveBeenCalledWith({ sessionId: 2, choices: {}, text: { info: 'still running' }, buttons: null })
 	})
 
 	it('stop: aborts the session, so a new one can start', () => {
@@ -118,13 +120,14 @@ describe('ConfigPanelSessionRunner', () => {
 			sessionId: 7,
 			choices: { device: [{ id: 'b', label: 'B' }], inputs: [] },
 			text: { info: 'two' },
+			buttons: null,
 		})
 
 		// The next update starts a new batch
 		ctx.updateText('info', 'three')
 		await vi.advanceTimersByTimeAsync(CONFIG_PANEL_FLUSH_INTERVAL)
 		expect(send).toHaveBeenCalledTimes(2)
-		expect(send).toHaveBeenLastCalledWith({ sessionId: 7, choices: {}, text: { info: 'three' } })
+		expect(send).toHaveBeenLastCalledWith({ sessionId: 7, choices: {}, text: { info: 'three' }, buttons: null })
 	})
 
 	it('does not delay a batch for updates which keep arriving', async () => {
@@ -185,5 +188,169 @@ describe('ConfigPanelSessionRunner', () => {
 
 		expect(warnings).toEqual([expect.stringContaining('updateChoices was called 10s after the config panel closed')])
 		expect(send).toHaveBeenCalledTimes(0)
+	})
+
+	describe('buttons', () => {
+		it('sends the registered buttons, once they change', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+
+			ctx.onButtonPress('rescan', () => {})
+			ctx.onButtonPress('refresh', () => {})
+			await vi.runAllTimersAsync()
+			expect(send).toHaveBeenLastCalledWith({ sessionId: 1, choices: {}, text: {}, buttons: ['rescan', 'refresh'] })
+
+			ctx.updateText('info', 'unchanged buttons')
+			await vi.runAllTimersAsync()
+			expect(send).toHaveBeenLastCalledWith({
+				sessionId: 1,
+				choices: {},
+				text: { info: 'unchanged buttons' },
+				buttons: null,
+			})
+		})
+
+		it('runs the handler of a press, and resolves once it completes', async () => {
+			runner.start(3)
+			const ctx = contexts[0]
+
+			let resolveHandler: () => void = () => {}
+			const handler = vi.fn(async () => new Promise<void>((resolve) => (resolveHandler = resolve)))
+			ctx.onButtonPress('rescan', handler)
+
+			let done = false
+			const press = runner.pressButton(3, 'rescan').then(() => (done = true))
+			await vi.advanceTimersByTimeAsync(0)
+			expect(handler).toHaveBeenCalledWith({ signal: ctx.signal })
+			expect(done).toBe(false)
+
+			resolveHandler()
+			await press
+			expect(done).toBe(true)
+		})
+
+		it('rejects a press when the handler fails', async () => {
+			runner.start(1)
+			contexts[0].onButtonPress('rescan', async () => {
+				throw new Error('device offline')
+			})
+
+			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('device offline')
+		})
+
+		it('rejects a press while a press of the same button is running, but not of another', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+
+			let resolveHandler: () => void = () => {}
+			ctx.onButtonPress('rescan', async () => new Promise<void>((resolve) => (resolveHandler = resolve)))
+			ctx.onButtonPress('refresh', () => {})
+
+			const first = runner.pressButton(1, 'rescan')
+			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('already running')
+			await expect(runner.pressButton(1, 'refresh')).resolves.toBeUndefined()
+
+			resolveHandler()
+			await first
+
+			// Once it has completed, the button can be pressed again
+			const again = runner.pressButton(1, 'rescan')
+			await vi.advanceTimersByTimeAsync(0)
+			resolveHandler()
+			await expect(again).resolves.toBeUndefined()
+		})
+
+		it('rejects a press of a button without a handler, or for another session', async () => {
+			runner.start(1)
+			contexts[0].onButtonPress('rescan', () => {})
+
+			await expect(runner.pressButton(1, 'refresh')).rejects.toThrow('has no handler')
+			await expect(runner.pressButton(2, 'rescan')).rejects.toThrow('not running')
+
+			runner.stop(1)
+			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('not running')
+		})
+
+		it('registering again replaces the handler, and the replaced one can not remove its replacement', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+			const first = vi.fn()
+			const second = vi.fn()
+
+			const offFirst = ctx.onButtonPress('rescan', first)
+			const offSecond = ctx.onButtonPress('rescan', second)
+			offFirst()
+
+			await runner.pressButton(1, 'rescan')
+			expect(first).toHaveBeenCalledTimes(0)
+			expect(second).toHaveBeenCalledTimes(1)
+
+			offSecond()
+			await vi.runAllTimersAsync()
+			expect(send).toHaveBeenLastCalledWith({ sessionId: 1, choices: {}, text: {}, buttons: [] })
+			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('has no handler')
+		})
+
+		it('registering the same handler again can not be removed by the first registration', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+			const handler = vi.fn()
+
+			const offFirst = ctx.onButtonPress('rescan', handler)
+			const offSecond = ctx.onButtonPress('rescan', handler)
+			offFirst()
+
+			await runner.pressButton(1, 'rescan')
+			expect(handler).toHaveBeenCalledTimes(1)
+
+			offSecond()
+			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('has no handler')
+		})
+
+		it('a press which is running when its handler is removed completes', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+
+			let resolveHandler: () => void = () => {}
+			const off = ctx.onButtonPress('rescan', async () => new Promise<void>((resolve) => (resolveHandler = resolve)))
+			const press = runner.pressButton(1, 'rescan')
+			off()
+
+			resolveHandler()
+			await expect(press).resolves.toBeUndefined()
+		})
+
+		it('aborts the signal of a running press when the session ends', async () => {
+			runner.start(1)
+			let pressSignal: AbortSignal | undefined
+			contexts[0].onButtonPress('rescan', async ({ signal }) => {
+				pressSignal = signal
+				await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
+			})
+
+			const press = runner.pressButton(1, 'rescan')
+			runner.stop(1)
+
+			await expect(press).resolves.toBeUndefined()
+			expect(pressSignal?.aborted).toBe(true)
+		})
+
+		it('drops registrations for fields which are not buttons, or after the session ended, with a warning', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+
+			const off = ctx.onButtonPress('host', () => {})
+			ctx.onButtonPress('missing', () => {})
+			ctx.onButtonPress('rescan', 'nope' as any)
+			off()
+			expect(warnings).toHaveLength(3)
+
+			runner.stop(1)
+			ctx.onButtonPress('rescan', () => {})()
+
+			await vi.runAllTimersAsync()
+			expect(send).toHaveBeenCalledTimes(0)
+			expect(warnings).toHaveLength(3)
+		})
 	})
 })

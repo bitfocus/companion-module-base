@@ -372,6 +372,51 @@ describe('InstanceWrapper config fields', () => {
 		expect(warnings).toEqual([expect.stringContaining('device have dynamicChoices')])
 	})
 
+	it('buttons: dropped on the legacy path', async () => {
+		const { wrapper } = createConfigInstance(null, {
+			getConfigFields: () => [...staticFields, { id: 'rescan', type: 'button', label: 'Rescan' }],
+		})
+
+		const fields = await wrapper.getConfigFields()
+
+		expect(fields.map((f) => f.id)).toEqual(['host', 'password', 'info', 'device'])
+	})
+
+	it('buttons: dropped with a warning when there is no handleConfigPanel', async () => {
+		const { wrapper } = createConfigInstance([{ id: 'rescan', type: 'button', label: 'Rescan' }], {})
+
+		await expect(wrapper.getConfigFields()).resolves.toEqual([])
+		expect(warnings).toEqual([expect.stringContaining('rescan are buttons')])
+	})
+
+	it('buttons: a press runs the handler registered in the session', async () => {
+		const pressed = vi.fn()
+		const { wrapper } = createConfigInstance(
+			[...staticFields, { id: 'rescan', type: 'button', label: 'Rescan', disabledWhileDirty: true }],
+			{
+				handleConfigPanel: (ctx) => {
+					ctx.onButtonPress('rescan', pressed)
+				},
+			},
+		)
+		await wrapper.init(createInitMessage())
+
+		await expect(wrapper.getConfigFields()).resolves.toContainEqual({
+			id: 'rescan',
+			type: 'button',
+			label: 'Rescan',
+			disabledWhileDirty: true,
+		})
+
+		await wrapper.startConfigPanel(2)
+		await wrapper.pressConfigPanelButton(2, 'rescan')
+		expect(pressed).toHaveBeenCalledTimes(1)
+
+		await expect(createConfigInstance(staticFields, {}).wrapper.pressConfigPanelButton(1, 'rescan')).rejects.toThrow(
+			'not supported',
+		)
+	})
+
 	it('config panel: rejects a start before init', async () => {
 		const { wrapper } = createConfigInstance(staticFields, { handleConfigPanel: () => {} })
 
@@ -392,7 +437,12 @@ describe('InstanceWrapper config fields', () => {
 			await wrapper.startConfigPanel(4)
 			ctx!.updateText('info', 'Searching')
 			await vi.runAllTimersAsync()
-			expect(updateConfigPanel).toHaveBeenCalledWith({ sessionId: 4, choices: {}, text: { info: 'Searching' } })
+			expect(updateConfigPanel).toHaveBeenCalledWith({
+				sessionId: 4,
+				choices: {},
+				text: { info: 'Searching' },
+				buttons: null,
+			})
 
 			await wrapper.destroy()
 			expect(ctx!.signal.aborted).toBe(true)
