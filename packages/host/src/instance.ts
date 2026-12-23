@@ -61,7 +61,11 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	readonly #configPanel: ConfigPanelSessionRunner | null
 
 	/** The last certificate reported to the host for each `tls-trust` field, as JSON. Missing when none is reported */
-	readonly #reportedCertificates = new Map<string, string>()
+	/**
+	 * The last report sent for each tls-trust field, as json, or null once cleared. A field with no entry has had its
+	 * value changed since, so its next report is always sent, as an earlier one may have crossed the change
+	 */
+	readonly #reportedCertificates = new Map<string, string | null>()
 	#warnedLegacyTlsTrust = false
 
 	constructor(
@@ -523,17 +527,12 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		}
 
 		// Modules retry connecting often, so only tell the host about changes
-		const json = certificate ? JSON.stringify(certificate) : undefined
-		if (this.#reportedCertificates.get(fieldId) === json) return
+		const json = certificate ? JSON.stringify(certificate) : null
+		if (this.#reportedCertificates.has(fieldId) && this.#reportedCertificates.get(fieldId) === json) return
 
 		// Remembered once sent, so a report which failed is sent again
 		this.#host.reportUntrustedCertificate(fieldId, certificate && structuredClone(certificate))
-
-		if (json === undefined) {
-			this.#reportedCertificates.delete(fieldId)
-		} else {
-			this.#reportedCertificates.set(fieldId, json)
-		}
+		this.#reportedCertificates.set(fieldId, json)
 	}
 
 	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {

@@ -464,7 +464,8 @@ describe('InstanceWrapper config fields', () => {
 		it('forwards a report and its clearing, but not repeats', async () => {
 			const { module, reportUntrustedCertificate } = await createTlsInstance()
 
-			// Nothing is reported yet, so there is nothing to clear
+			// The first is always sent, as Companion may still have a report from before
+			module.reportUntrustedCertificate('tlsTrust', null)
 			module.reportUntrustedCertificate('tlsTrust', null)
 			module.reportUntrustedCertificate('tlsTrust', certificate)
 			module.reportUntrustedCertificate('tlsTrust', { ...certificate })
@@ -473,6 +474,7 @@ describe('InstanceWrapper config fields', () => {
 			module.reportUntrustedCertificate('tlsTrust', null)
 
 			expect(reportUntrustedCertificate.mock.calls).toEqual([
+				['tlsTrust', null],
 				['tlsTrust', certificate],
 				['tlsTrust', { ...certificate, reason: 'expired' }],
 				['tlsTrust', null],
@@ -514,6 +516,19 @@ describe('InstanceWrapper config fields', () => {
 			module.saveConfig({ tlsTrust: { mode: 'any' } }, undefined)
 			module.reportUntrustedCertificate('tlsTrust', certificate)
 			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
+		})
+
+		it('sends a clear after the value of the field changed, as a report may have crossed the change', async () => {
+			const { wrapper, module, reportUntrustedCertificate } = await createTlsInstance()
+
+			module.reportUntrustedCertificate('tlsTrust', null)
+			await wrapper.configUpdateAndLabel('new-label', { a: 1, tlsTrust: { mode: 'any' } }, {})
+			module.reportUntrustedCertificate('tlsTrust', null)
+
+			expect(reportUntrustedCertificate.mock.calls).toEqual([
+				['tlsTrust', null],
+				['tlsTrust', null],
+			])
 		})
 
 		it('sends a repeat again after being initialized again', async () => {
