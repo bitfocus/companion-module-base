@@ -98,7 +98,10 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			upgradeScripts,
 
 			saveConfig: (newConfig, newSecrets) => {
-				if (newConfig) this.#lastConfig = newConfig
+				if (newConfig) {
+					this.#forgetReportsOfChangedFields(newConfig)
+					this.#lastConfig = newConfig
+				}
 				if (newSecrets) this.#lastSecrets = newSecrets
 				this.#host.saveConfig(newConfig, newSecrets)
 			},
@@ -434,13 +437,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 			process.title = label
 
-			// The host forgets the report of a field whose value changed, so a repeat of it must be sent again
-			for (const fieldId of this.#reportedCertificates.keys()) {
-				if (JSON.stringify(config[fieldId]) !== JSON.stringify(this.#lastConfig[fieldId])) {
-					this.#reportedCertificates.delete(fieldId)
-				}
-			}
-
+			this.#forgetReportsOfChangedFields(config)
 			this.#instanceContext.label = label
 			this.#lastConfig = config
 			this.#lastSecrets = secrets
@@ -505,6 +502,18 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		return this.#sanitiseConfigFields(rawFields)
 			.filter((field) => !isButton(field) && !isTlsTrust(field))
 			.map(withoutDynamicChoices)
+	}
+
+	/**
+	 * Companion forgets the report of a field whose value changed, whoever changed it, so a repeat of it must be sent
+	 * again
+	 */
+	#forgetReportsOfChangedFields(config: TManifest['config']): void {
+		for (const fieldId of this.#reportedCertificates.keys()) {
+			if (JSON.stringify(config[fieldId]) !== JSON.stringify(this.#lastConfig[fieldId])) {
+				this.#reportedCertificates.delete(fieldId)
+			}
+		}
 	}
 
 	#reportUntrustedCertificate(fieldId: string, certificate: CompanionUntrustedCertificate | null): void {

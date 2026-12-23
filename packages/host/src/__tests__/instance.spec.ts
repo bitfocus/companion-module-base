@@ -503,6 +503,19 @@ describe('InstanceWrapper config fields', () => {
 			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
 		})
 
+		it('sends a repeat again once the module saved another value for the field', async () => {
+			const { module, reportUntrustedCertificate } = await createTlsInstance()
+
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			module.saveConfig({ a: 2 })
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(1)
+
+			module.saveConfig({ tlsTrust: { mode: 'any' } })
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
+		})
+
 		it('sends a repeat again after being initialized again', async () => {
 			const { wrapper, module, reportUntrustedCertificate } = await createTlsInstance()
 
