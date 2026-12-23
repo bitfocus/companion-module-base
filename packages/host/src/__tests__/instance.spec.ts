@@ -507,11 +507,11 @@ describe('InstanceWrapper config fields', () => {
 			const { module, reportUntrustedCertificate } = await createTlsInstance()
 
 			module.reportUntrustedCertificate('tlsTrust', certificate)
-			module.saveConfig({ a: 2 })
+			module.saveConfig({ a: 2 }, undefined)
 			module.reportUntrustedCertificate('tlsTrust', certificate)
 			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(1)
 
-			module.saveConfig({ tlsTrust: { mode: 'any' } })
+			module.saveConfig({ tlsTrust: { mode: 'any' } }, undefined)
 			module.reportUntrustedCertificate('tlsTrust', certificate)
 			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
 		})
