@@ -15,13 +15,18 @@ export const CONFIG_PANEL_LEAK_THRESHOLD = 10000
 
 type ConfigPanelHandler = (ctx: CompanionConfigPanelContext<any>) => void | Promise<void>
 
+/** One registration of a button handler. Compared by identity, as the same handler can be registered again */
+interface ButtonRegistration {
+	readonly handler: CompanionConfigPanelButtonHandler
+}
+
 interface ConfigPanelSession {
 	readonly id: number
 	readonly controller: AbortController
 	readonly pendingChoices: Map<string, DropdownChoice[]>
 	readonly pendingText: Map<string, string>
-	/** The handlers of the buttons, by field id */
-	readonly buttonHandlers: Map<string, CompanionConfigPanelButtonHandler>
+	/** The registered handlers of the buttons, by field id */
+	readonly buttonHandlers: Map<string, ButtonRegistration>
 	/** The buttons with a press running */
 	readonly runningPresses: Set<string>
 	/** Whether the registered buttons changed since the last batch */
@@ -117,13 +122,14 @@ export class ConfigPanelSessionRunner {
 					return noop
 				}
 
-				session.buttonHandlers.set(fieldId, handler)
+				const registration: ButtonRegistration = { handler }
+				session.buttonHandlers.set(fieldId, registration)
 				session.buttonsChanged = true
 				this.#scheduleFlush(session)
 
 				return () => {
 					// A replaced handler must not remove its replacement
-					if (session.buttonHandlers.get(fieldId) !== handler) return
+					if (session.buttonHandlers.get(fieldId) !== registration) return
 
 					session.buttonHandlers.delete(fieldId)
 					session.buttonsChanged = true
@@ -155,7 +161,7 @@ export class ConfigPanelSessionRunner {
 		const session = this.#session
 		if (session?.id !== sessionId) throw new Error(`Config panel session ${sessionId} is not running`)
 
-		const handler = session.buttonHandlers.get(fieldId)
+		const handler = session.buttonHandlers.get(fieldId)?.handler
 		if (!handler) throw new Error(`The button "${fieldId}" has no handler`)
 		if (session.runningPresses.has(fieldId)) throw new Error(`The button "${fieldId}" is already running`)
 

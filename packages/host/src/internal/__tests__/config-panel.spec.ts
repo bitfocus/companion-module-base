@@ -291,6 +291,22 @@ describe('ConfigPanelSessionRunner', () => {
 			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('has no handler')
 		})
 
+		it('registering the same handler again can not be removed by the first registration', async () => {
+			runner.start(1)
+			const ctx = contexts[0]
+			const handler = vi.fn()
+
+			const offFirst = ctx.onButtonPress('rescan', handler)
+			const offSecond = ctx.onButtonPress('rescan', handler)
+			offFirst()
+
+			await runner.pressButton(1, 'rescan')
+			expect(handler).toHaveBeenCalledTimes(1)
+
+			offSecond()
+			await expect(runner.pressButton(1, 'rescan')).rejects.toThrow('has no handler')
+		})
+
 		it('a press which is running when its handler is removed completes', async () => {
 			runner.start(1)
 			const ctx = contexts[0]
