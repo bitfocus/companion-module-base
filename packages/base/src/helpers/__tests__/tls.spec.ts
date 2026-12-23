@@ -1,12 +1,13 @@
 import { createHash, createPublicKey, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import https from 'node:https'
-import type { AddressInfo } from 'node:net'
+import net, { type AddressInfo } from 'node:net'
 import tls from 'node:tls'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CompanionTlsTrustValue, CompanionUntrustedCertificate } from '../../module-api/config.js'
 import { InstanceStatus } from '../../module-api/enums.js'
 import { TCPHelper } from '../tcp.js'
+import { TelnetHelper } from '../telnet.js'
 import { createTlsVerifier, TlsUntrustedCertificateError } from '../tls.js'
 
 function fixture(name: string): string {
@@ -210,6 +211,45 @@ describe('createTlsVerifier', () => {
 			expect(server.received()).toBe('')
 		})
 
+		it('checks the hostname, even when the caller passes its own check', async () => {
+			const server = await startTlsServer(LEAF)
+			const { verifier, report } = createTestVerifier({ mode: 'verify' })
+
+			const { error } = await connectAndWrite(verifier, {
+				host: '127.0.0.1',
+				port: server.port,
+				ca: CA,
+				servername: 'wrong.example',
+				checkServerIdentity: () => undefined,
+			})
+			await server.allClosed()
+
+			expect(error).toBeInstanceOf(TlsUntrustedCertificateError)
+			expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: 'wrong-hostname' }))
+			expect(server.received()).toBe('')
+		})
+
+		it('still rejects the certificate when reporting it fails', async () => {
+			const server = await startTlsServer(DEVICE)
+			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+			const verifier = createTlsVerifier({
+				getTrust: () => ({ mode: 'verify' }),
+				report: () => {
+					throw new Error('report failed')
+				},
+			})
+			try {
+				const { error } = await connectAndWrite(verifier, { host: '127.0.0.1', port: server.port })
+				await server.allClosed()
+
+				expect(error).toBeInstanceOf(TlsUntrustedCertificateError)
+				expect(server.received()).toBe('')
+				expect(consoleError).toHaveBeenCalledOnce()
+			} finally {
+				consoleError.mockRestore()
+			}
+		})
+
 		it('accepts the pinned public key', async () => {
 			const server = await startTlsServer(DEVICE)
 			const { verifier, report } = createTestVerifier(DEVICE_PIN)
@@ -407,6 +447,23 @@ describe('createTlsVerifier', () => {
 			expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: 'self-signed' }))
 		})
 
+		it('times out a handshake which never completes', async () => {
+			// Accepts the connection, but never answers
+			const sockets = new Set<net.Socket>()
+			const server = net.createServer((socket) => sockets.add(socket))
+			await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+			try {
+				const { verifier } = createTestVerifier({ mode: 'verify' })
+
+				await expect(
+					connect(verifier.undiciConnector({ connectTimeout: 50 }), (server.address() as AddressInfo).port),
+				).rejects.toThrow('Timed out connecting')
+			} finally {
+				for (const socket of sockets) socket.destroy()
+				server.close()
+			}
+		})
+
 		it('passes extra options to tls.connect', async () => {
 			const server = await startTlsServer(LEAF)
 			const { verifier } = createTestVerifier({ mode: 'verify' })
@@ -444,6 +501,26 @@ describe('createTlsVerifier', () => {
 			}
 		})
 
+		it('is not connected while reconnecting with a new socket', async () => {
+			const server = await startTlsServer(DEVICE)
+			const { verifier } = createTestVerifier(DEVICE_PIN)
+
+			const tcp = new TCPHelper('127.0.0.1', server.port, { tls: verifier })
+			tcp.on('error', () => null)
+			try {
+				await waitForEvent(tcp, 'connect')
+
+				expect(tcp.connect()).toBe(true)
+				expect(tcp.isConnected).toBe(false)
+				expect(tcp.send('early')).toBe(false)
+
+				await waitForEvent(tcp, 'connect')
+				expect(tcp.isConnected).toBe(true)
+			} finally {
+				tcp.destroy()
+			}
+		})
+
 		it('fails and retries for an untrusted certificate', async () => {
 			const server = await startTlsServer(DEVICE)
 			const { verifier, report } = createTestVerifier({ mode: 'verify' })
@@ -467,5 +544,13 @@ describe('createTlsVerifier', () => {
 				tcp.destroy()
 			}
 		})
+	})
+})
+
+describe('TelnetHelper', () => {
+	it('does not support tls', () => {
+		const { verifier } = createTestVerifier({ mode: 'verify' })
+
+		expect(() => new TelnetHelper('127.0.0.1', 23, { tls: verifier } as any)).toThrow('TLS is not supported')
 	})
 })

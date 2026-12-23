@@ -502,6 +502,29 @@ describe('InstanceWrapper config fields', () => {
 			module.reportUntrustedCertificate('tlsTrust', certificate)
 			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
 		})
+
+		it('sends a repeat again after being initialized again', async () => {
+			const { wrapper, module, reportUntrustedCertificate } = await createTlsInstance()
+
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			await wrapper.destroy()
+			await wrapper.init(createInitMessage())
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+
+			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
+		})
+
+		it('sends a report again when sending it failed', async () => {
+			const { module, reportUntrustedCertificate } = await createTlsInstance()
+			reportUntrustedCertificate.mockImplementationOnce(() => {
+				throw new Error('send failed')
+			})
+
+			expect(() => module.reportUntrustedCertificate('tlsTrust', certificate)).toThrow('send failed')
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+
+			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
+		})
 	})
 
 	it('config panel: rejects a start before init', async () => {

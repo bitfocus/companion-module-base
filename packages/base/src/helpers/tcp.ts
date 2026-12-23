@@ -243,6 +243,7 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 		if (this.#options.tls) {
 			// A TLS socket can't be reconnected, so each connection gets a new one
 			const oldSocket = this.#socket
+			this.#connected = false
 			oldSocket.removeAllListeners()
 			oldSocket.on('error', () => null)
 			oldSocket.destroy()

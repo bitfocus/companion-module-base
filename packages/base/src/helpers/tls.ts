@@ -77,7 +77,16 @@ export interface TlsVerifier {
 	 * ```
 	 * @param options Extra options for `tls.connect`, such as `ca`
 	 */
-	undiciConnector(options?: tls.ConnectionOptions): TlsVerifierUndiciConnector
+	undiciConnector(options?: TlsVerifierUndiciConnectorOptions): TlsVerifierUndiciConnector
+}
+
+export interface TlsVerifierUndiciConnectorOptions extends tls.ConnectionOptions {
+	/**
+	 * How long to wait for the connection to be established and trusted, in milliseconds, as undici doesn't apply its
+	 * own timeout to a custom connector.
+	 * Default: 10000
+	 */
+	connectTimeout?: number
 }
 
 /**
@@ -119,7 +128,7 @@ export function createTlsVerifier(options: TlsVerifierOptions): TlsVerifier {
 	return {
 		connect: (connectOptions, secureConnectListener) => {
 			const socket = guard(
-				tls.connect({ ...connectOptions, session: undefined, rejectUnauthorized: false }),
+				tls.connect({ ...connectOptions, ...VERIFIER_TLS_OPTIONS, session: undefined }),
 				connectOptions.host ?? 'localhost',
 				connectOptions.port ?? 443,
 			)
@@ -127,26 +136,45 @@ export function createTlsVerifier(options: TlsVerifierOptions): TlsVerifier {
 			return socket
 		},
 		httpsAgent: (agentOptions) => new VerifiedHttpsAgent(agentOptions, guard),
-		undiciConnector: (extraOptions) => (connectorOptions, callback) => {
-			const port = Number(connectorOptions.port) || 443
-			// tls.connect passes the net options on, though they aren't in its types
-			const tlsOptions: tls.ConnectionOptions & { localAddress?: string } = {
-				...extraOptions,
-				host: connectorOptions.hostname,
-				port,
-				servername:
-					connectorOptions.servername ?? (isIP(connectorOptions.hostname) ? undefined : connectorOptions.hostname),
-				localAddress: connectorOptions.localAddress ?? undefined,
-				socket: connectorOptions.httpSocket,
-				ALPNProtocols: ['http/1.1'],
-				rejectUnauthorized: false,
-			}
-			const socket = guard(tls.connect(tlsOptions), connectorOptions.hostname, port)
-			socket.setNoDelay(true)
-			handOverOnceTrusted(socket, callback)
-		},
+		undiciConnector:
+			({ connectTimeout = 10_000, ...extraOptions } = {}) =>
+			(connectorOptions, callback) => {
+				const port = Number(connectorOptions.port) || 443
+				// tls.connect passes the net options on, though they aren't in its types
+				const tlsOptions: tls.ConnectionOptions & { localAddress?: string } = {
+					...extraOptions,
+					host: connectorOptions.hostname,
+					port,
+					servername:
+						connectorOptions.servername ?? (isIP(connectorOptions.hostname) ? undefined : connectorOptions.hostname),
+					localAddress: connectorOptions.localAddress ?? undefined,
+					socket: connectorOptions.httpSocket,
+					ALPNProtocols: ['http/1.1'],
+					...VERIFIER_TLS_OPTIONS,
+				}
+				const socket = guard(tls.connect(tlsOptions), connectorOptions.hostname, port)
+				socket.setNoDelay(true)
+
+				const timeout = setTimeout(() => {
+					socket.destroy(new Error(`Timed out connecting to ${connectorOptions.hostname}:${port}`))
+				}, connectTimeout)
+				const clearConnectTimeout = () => clearTimeout(timeout)
+				socket.once('secureConnect', clearConnectTimeout)
+				socket.once('close', clearConnectTimeout)
+
+				handOverOnceTrusted(socket, callback)
+			},
 	}
 }
+
+/**
+ * The certificate is checked by the verifier, rather than by node. The hostname is still checked as normal, so that a
+ * caller can't pass its own check which accepts any hostname, and have it accepted in `verify` mode
+ */
+const VERIFIER_TLS_OPTIONS = {
+	rejectUnauthorized: false,
+	checkServerIdentity: tls.checkServerIdentity,
+} as const satisfies tls.ConnectionOptions
 
 class VerifiedHttpsAgent extends https.Agent {
 	readonly #guard: (socket: tls.TLSSocket, host: string, port: number) => tls.TLSSocket
@@ -169,7 +197,7 @@ class VerifiedHttpsAgent extends https.Agent {
 		callback?: (error: Error | null, socket: Duplex) => void,
 	): Duplex | undefined {
 		const socket = this.#guard(
-			super.createConnection({ ...options, rejectUnauthorized: false }) as tls.TLSSocket,
+			super.createConnection({ ...options, ...VERIFIER_TLS_OPTIONS }) as tls.TLSSocket,
 			options.host ?? options.hostname ?? 'localhost',
 			Number(options.port) || 443,
 		)
@@ -218,7 +246,12 @@ function guardTlsSocket(socket: tls.TLSSocket, host: string, port: number, optio
 			}
 
 			const untrusted = checkCertificate(socket, host, port, options.getTrust())
-			options.report(untrusted)
+			try {
+				options.report(untrusted)
+			} catch (error) {
+				// The socket must still be destroyed, and the error not thrown into node's tls internals
+				console.error(`Failed to report the TLS certificate of ${host}:${port}:`, error)
+			}
 			if (untrusted) {
 				socket.destroy(new TlsUntrustedCertificateError(untrusted))
 				return false

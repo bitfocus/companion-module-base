@@ -347,6 +347,8 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 			this.#lastConfig = msg.config as any
 			this.#lastSecrets = msg.secrets as any
 			this.#instanceContext.label = msg.label
+			// The config may have changed since an earlier init, so send each report again
+			this.#reportedCertificates.clear()
 
 			// Create initial config object
 			if (msg.isFirstInit) {
@@ -515,13 +517,14 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 		const json = certificate ? JSON.stringify(certificate) : undefined
 		if (this.#reportedCertificates.get(fieldId) === json) return
 
+		// Remembered once sent, so a report which failed is sent again
+		this.#host.reportUntrustedCertificate(fieldId, certificate && structuredClone(certificate))
+
 		if (json === undefined) {
 			this.#reportedCertificates.delete(fieldId)
 		} else {
 			this.#reportedCertificates.set(fieldId, json)
 		}
-
-		this.#host.reportUntrustedCertificate(fieldId, certificate && structuredClone(certificate))
 	}
 
 	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {

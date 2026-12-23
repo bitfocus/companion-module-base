@@ -34,7 +34,10 @@ export interface TelnetHelperEvents extends TCPHelperEvents {
 	sb: [Buffer]
 	iac: [string, number]
 }
-export type TelnetHelperOptions = TCPHelperOptions
+/**
+ * The options of a Telnet connection. TLS is not supported, as the parser reads from a single socket
+ */
+export type TelnetHelperOptions = Omit<TCPHelperOptions, 'tls'>
 
 /**
  * A helper class for Telnet protocol communication.
@@ -102,6 +105,8 @@ export class TelnetHelper extends EventEmitter<TelnetHelperEvents> {
 	 */
 	constructor(host: string, port: number, options?: TelnetHelperOptions) {
 		super()
+
+		if (options && 'tls' in options) throw new Error('TLS is not supported by the TelnetHelper')
 
 		this.#tcp = new TCPHelper(host, port, options)
 		this.#stream = new TelnetStream()

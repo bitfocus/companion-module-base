@@ -306,6 +306,12 @@ export interface CompanionTlsTrustUpgradeOptions {
 	 * Default: `verify`
 	 */
 	fromFieldMeaning?: 'verify' | 'ignore'
+	/**
+	 * Whether `fromField` was checked when it is missing from a config, such as one saved before it was added.
+	 * Set this to the default of the checkbox.
+	 * Default: `false`
+	 */
+	fromFieldDefault?: boolean
 }
 
 /**
@@ -315,7 +321,8 @@ export interface CompanionTlsTrustUpgradeOptions {
  * - without it, for a module which never verified certificates, the field becomes `{ mode: 'any' }`
  *
  * Upgrade scripts only run for existing connections, so new connections start with `{ mode: 'verify' }`.
- * Connections which already have a value for the field are left alone.
+ * Connections which already have a value for the field are left alone. `toField` may be the id of `fromField`, to
+ * replace the checkbox with the field.
  */
 export function CreateTlsTrustUpgradeScript<
 	TConfig extends JsonObject,
@@ -323,13 +330,17 @@ export function CreateTlsTrustUpgradeScript<
 >(options: CompanionTlsTrustUpgradeOptions): CompanionStaticUpgradeScript<TConfig, TSecrets> {
 	return (_context, props) => {
 		const config: JsonObject | null = props.config
-		if (!config || config[options.toField] !== undefined) {
+		const existing = config?.[options.toField]
+		// When replacing the checkbox, its value is still the old boolean
+		const isOldCheckbox = options.toField === options.fromField && typeof existing === 'boolean'
+		if (!config || (existing !== undefined && !isOldCheckbox)) {
 			return { updatedConfig: null, updatedSecrets: null, updatedActions: [], updatedFeedbacks: [] }
 		}
 
 		let verify = false
 		if (options.fromField !== undefined) {
-			const checked = !!config[options.fromField]
+			const fromValue = config[options.fromField]
+			const checked = fromValue === undefined ? (options.fromFieldDefault ?? false) : !!fromValue
 			verify = (options.fromFieldMeaning ?? 'verify') === 'verify' ? checked : !checked
 			delete config[options.fromField]
 		}

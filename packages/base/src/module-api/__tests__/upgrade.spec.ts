@@ -365,6 +365,24 @@ describe('CreateTlsTrustUpgradeScript', () => {
 		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tlsTrust: { mode } })
 	})
 
+	it.each([
+		[true, 'verify'],
+		[false, 'any'],
+	] as const)('treats a missing checkbox as %s when that is its default', (fromFieldDefault, mode) => {
+		const result = runScript({ toField: 'tlsTrust', fromField: 'oldCheckbox', fromFieldDefault }, { host: '1.2.3.4' })
+
+		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tlsTrust: { mode } })
+	})
+
+	it.each([
+		[true, 'verify'],
+		[false, 'any'],
+	] as const)('replaces a checkbox of %s with the same id by %s', (checked, mode) => {
+		const result = runScript({ toField: 'tls', fromField: 'tls' }, { host: '1.2.3.4', tls: checked })
+
+		expect(result.updatedConfig).toEqual({ host: '1.2.3.4', tls: { mode } })
+	})
+
 	it('leaves a connection which already has a value', () => {
 		const config = { tlsTrust: { mode: 'verify' }, oldCheckbox: false }
 		const result = runScript({ toField: 'tlsTrust', fromField: 'oldCheckbox' }, config)
