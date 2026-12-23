@@ -229,6 +229,23 @@ describe('createTlsVerifier', () => {
 			expect(server.received()).toBe('')
 		})
 
+		it('applies a stricter check passed by the caller, after the hostname check', async () => {
+			const server = await startTlsServer(LEAF)
+			const { verifier, report } = createTestVerifier({ mode: 'verify' })
+
+			const { error } = await connectAndWrite(verifier, {
+				host: '127.0.0.1',
+				port: server.port,
+				ca: CA,
+				checkServerIdentity: () => new Error('Not the expected device'),
+			})
+			await server.allClosed()
+
+			expect(error).toBeInstanceOf(TlsUntrustedCertificateError)
+			expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reason: 'other' }))
+			expect(server.received()).toBe('')
+		})
+
 		it('still rejects the certificate when reporting it fails', async () => {
 			const server = await startTlsServer(DEVICE)
 			const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -506,6 +523,8 @@ describe('createTlsVerifier', () => {
 			const { verifier } = createTestVerifier(DEVICE_PIN)
 
 			const tcp = new TCPHelper('127.0.0.1', server.port, { tls: verifier })
+			const statuses: InstanceStatus[] = []
+			tcp.on('status_change', (status) => statuses.push(status))
 			tcp.on('error', () => null)
 			try {
 				await waitForEvent(tcp, 'connect')
@@ -516,6 +535,7 @@ describe('createTlsVerifier', () => {
 
 				await waitForEvent(tcp, 'connect')
 				expect(tcp.isConnected).toBe(true)
+				expect(statuses).toEqual([InstanceStatus.Ok, InstanceStatus.Connecting, InstanceStatus.Ok])
 			} finally {
 				tcp.destroy()
 			}

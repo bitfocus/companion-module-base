@@ -128,7 +128,7 @@ export function createTlsVerifier(options: TlsVerifierOptions): TlsVerifier {
 	return {
 		connect: (connectOptions, secureConnectListener) => {
 			const socket = guard(
-				tls.connect({ ...connectOptions, ...VERIFIER_TLS_OPTIONS, session: undefined }),
+				tls.connect({ ...connectOptions, ...verifierTlsOptions(connectOptions), session: undefined }),
 				connectOptions.host ?? 'localhost',
 				connectOptions.port ?? 443,
 			)
@@ -150,7 +150,7 @@ export function createTlsVerifier(options: TlsVerifierOptions): TlsVerifier {
 					localAddress: connectorOptions.localAddress ?? undefined,
 					socket: connectorOptions.httpSocket,
 					ALPNProtocols: ['http/1.1'],
-					...VERIFIER_TLS_OPTIONS,
+					...verifierTlsOptions(extraOptions),
 				}
 				const socket = guard(tls.connect(tlsOptions), connectorOptions.hostname, port)
 				socket.setNoDelay(true)
@@ -168,13 +168,19 @@ export function createTlsVerifier(options: TlsVerifierOptions): TlsVerifier {
 }
 
 /**
- * The certificate is checked by the verifier, rather than by node. The hostname is still checked as normal, so that a
- * caller can't pass its own check which accepts any hostname, and have it accepted in `verify` mode
+ * The certificate is checked by the verifier, rather than by node. The hostname is always checked as normal, so that a
+ * caller's own check can't accept any hostname in `verify` mode, though it can still reject more
  */
-const VERIFIER_TLS_OPTIONS = {
-	rejectUnauthorized: false,
-	checkServerIdentity: tls.checkServerIdentity,
-} as const satisfies tls.ConnectionOptions
+function verifierTlsOptions(options: { checkServerIdentity?: unknown }): tls.ConnectionOptions {
+	// The https and tls options type this differently
+	const callerCheck = options.checkServerIdentity as tls.ConnectionOptions['checkServerIdentity']
+	return {
+		rejectUnauthorized: false,
+		checkServerIdentity: (hostname, cert) =>
+			tls.checkServerIdentity(hostname, cert) ??
+			(callerCheck && callerCheck !== tls.checkServerIdentity ? callerCheck(hostname, cert) : undefined),
+	}
+}
 
 class VerifiedHttpsAgent extends https.Agent {
 	readonly #guard: (socket: tls.TLSSocket, host: string, port: number) => tls.TLSSocket
@@ -197,7 +203,7 @@ class VerifiedHttpsAgent extends https.Agent {
 		callback?: (error: Error | null, socket: Duplex) => void,
 	): Duplex | undefined {
 		const socket = this.#guard(
-			super.createConnection({ ...options, ...VERIFIER_TLS_OPTIONS }) as tls.TLSSocket,
+			super.createConnection({ ...options, ...verifierTlsOptions(options) }) as tls.TLSSocket,
 			options.host ?? options.hostname ?? 'localhost',
 			Number(options.port) || 443,
 		)

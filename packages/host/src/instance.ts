@@ -66,6 +66,8 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	 * value changed since, so its next report is always sent, as an earlier one may have crossed the change
 	 */
 	readonly #reportedCertificates = new Map<string, string | null>()
+	/** The value of each tls-trust field Companion last knew of, as json */
+	readonly #trustValues = new Map<string, string>()
 	#warnedLegacyTlsTrust = false
 
 	constructor(
@@ -399,6 +401,7 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 			// Now we can initialise the module
 			try {
+				this.#forgetReportsOfChangedFields(this.#lastConfig)
 				await this.#instance.init(this.#lastConfig, !!msg.isFirstInit, this.#lastSecrets)
 
 				this.#initialized = true
@@ -513,10 +516,13 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	 * again
 	 */
 	#forgetReportsOfChangedFields(config: TManifest['config']): void {
-		for (const fieldId of this.#reportedCertificates.keys()) {
-			if (JSON.stringify(config[fieldId]) !== JSON.stringify(this.#lastConfig[fieldId])) {
-				this.#reportedCertificates.delete(fieldId)
-			}
+		for (const field of this.#staticConfigFields ?? []) {
+			if (!isTlsTrust(field)) continue
+
+			// Compared as json, as the module may have changed the config object Companion's value was in
+			const json = JSON.stringify(config[field.id])
+			if (json !== this.#trustValues.get(field.id)) this.#reportedCertificates.delete(field.id)
+			this.#trustValues.set(field.id, json)
 		}
 	}
 

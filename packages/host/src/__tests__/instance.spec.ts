@@ -264,7 +264,7 @@ describe('InstanceWrapper config fields', () => {
 	function createConfigInstance(
 		staticConfigFields: SomeCompanionConfigField[] | null,
 		members: {
-			init?: () => Promise<void>
+			init?: (config: any) => Promise<void>
 			getConfigFields?: () => SomeCompanionConfigField[]
 			handleConfigPanel?: (ctx: CompanionConfigPanelContext) => void
 		},
@@ -529,6 +529,24 @@ describe('InstanceWrapper config fields', () => {
 				['tlsTrust', null],
 				['tlsTrust', null],
 			])
+		})
+
+		it('sends a repeat again once the module changed the value in its config object and saved it', async () => {
+			const configs: any[] = []
+			const result = createConfigInstance(tlsFields, {
+				async init(this: InstanceBase<InstanceTypes>, config: any) {
+					configs.push(this, config)
+				},
+			})
+			await result.wrapper.init(createInitMessage())
+			const [module, config] = configs as [InstanceBase<InstanceTypes>, any]
+
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			config.tlsTrust = { mode: 'any' }
+			module.saveConfig(config, undefined)
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+
+			expect(result.reportUntrustedCertificate).toHaveBeenCalledTimes(2)
 		})
 
 		it('sends a repeat again after being initialized again', async () => {

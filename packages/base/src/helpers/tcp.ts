@@ -243,7 +243,15 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 		if (this.#options.tls) {
 			// A TLS socket can't be reconnected, so each connection gets a new one
 			const oldSocket = this.#socket
-			this.#connected = false
+			// A manual connect replaces a retry which was waiting
+			if (this.#reconnectTimer !== undefined) {
+				clearTimeout(this.#reconnectTimer)
+				this.#reconnectTimer = undefined
+			}
+			if (this.#connected) {
+				this.#connected = false
+				this.#new_status(InstanceStatus.Connecting)
+			}
 			oldSocket.removeAllListeners()
 			oldSocket.on('error', () => null)
 			oldSocket.destroy()
@@ -279,13 +287,17 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 			return false
 		}
 
-		this._socket.write(message, (error) => {
+		const socket = this.#socket
+		socket.write(message, (error) => {
 			if (!error) return
 
-			this.#connected = false
+			// With tls, the socket may have been replaced since, and the failure doesn't belong to its successor
+			if (socket === this.#socket) {
+				this.#connected = false
+				this.#new_status(InstanceStatus.UnknownError, error.message)
+			}
 
 			// Unhandled socket error
-			this.#new_status(InstanceStatus.UnknownError, error.message)
 			this.emit('error', error)
 		})
 
@@ -313,13 +325,15 @@ export class TCPHelper extends EventEmitter<TCPHelperEvents> {
 			return false
 		}
 
+		const socket = this.#socket
 		await new Promise<void>((resolve, reject) => {
-			this._socket.write(message, (error) => {
+			socket.write(message, (error) => {
 				if (error) {
-					this.#connected = false
-
-					// Unhandled socket error
-					this.#new_status(InstanceStatus.UnknownError, error.message)
+					// With tls, the socket may have been replaced since, and the failure doesn't belong to its successor
+					if (socket === this.#socket) {
+						this.#connected = false
+						this.#new_status(InstanceStatus.UnknownError, error.message)
+					}
 
 					// Note: Don't emit error, as there is a listener for the event (the promise)
 
