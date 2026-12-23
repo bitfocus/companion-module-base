@@ -5,6 +5,7 @@ import {
 	type CompanionHTTPResponse,
 	type CompanionOptionValues,
 	type CompanionStaticUpgradeScript,
+	type CompanionUntrustedCertificate,
 	type CompanionVariableDefinition,
 	type CompanionVariableValue,
 	type InstanceBase,
@@ -59,6 +60,10 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	/** Runs the config panel sessions, when the module has static fields and a handleConfigPanel */
 	readonly #configPanel: ConfigPanelSessionRunner | null
 
+	/** The last certificate reported to the host for each `tls-trust` field, as JSON. Missing when none is reported */
+	readonly #reportedCertificates = new Map<string, string>()
+	#warnedLegacyTlsTrust = false
+
 	constructor(
 		id: string,
 		host: ModuleHostContext<TManifest['config'], TManifest['secrets']>,
@@ -96,6 +101,9 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				if (newConfig) this.#lastConfig = newConfig
 				if (newSecrets) this.#lastSecrets = newSecrets
 				this.#host.saveConfig(newConfig, newSecrets)
+			},
+			reportUntrustedCertificate: (fieldId, certificate) => {
+				this.#reportUntrustedCertificate(fieldId, certificate)
 			},
 			updateStatus: (status, message) => {
 				this.#host.setStatus(status, message)
@@ -346,7 +354,9 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				const newSecrets: any = {}
 				const fields = this.#getConfigFields()
 				for (const field of fields) {
-					if ('default' in field) {
+					if (field.type === 'tls-trust') {
+						newConfig[field.id] = { mode: 'verify' }
+					} else if ('default' in field) {
 						if (field.type.startsWith('secret')) {
 							// Cloned, so the module changing its config can't change the cached fields
 							newSecrets[field.id] = structuredClone(field.default)
@@ -422,6 +432,13 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 			process.title = label
 
+			// The host forgets the report of a field whose value changed, so a repeat of it must be sent again
+			for (const fieldId of this.#reportedCertificates.keys()) {
+				if (JSON.stringify(config[fieldId]) !== JSON.stringify(this.#lastConfig[fieldId])) {
+					this.#reportedCertificates.delete(fieldId)
+				}
+			}
+
 			this.#instanceContext.label = label
 			this.#lastConfig = config
 			this.#lastSecrets = secrets
@@ -477,10 +494,34 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 		const rawFields = this.#instance.getConfigFields?.() ?? []
 
+		if (!this.#warnedLegacyTlsTrust && rawFields.some(isTlsTrust)) {
+			this.#warnedLegacyTlsTrust = true
+			this.#logger.warn(`tls-trust config fields are only supported in the ConfigFields export. They are ignored`)
+		}
+
 		// dynamicChoices and buttons need a config panel session, which these modules don't get
 		return this.#sanitiseConfigFields(rawFields)
-			.filter((field) => !isButton(field))
+			.filter((field) => !isButton(field) && !isTlsTrust(field))
 			.map(withoutDynamicChoices)
+	}
+
+	#reportUntrustedCertificate(fieldId: string, certificate: CompanionUntrustedCertificate | null): void {
+		if (!this.#staticConfigFields?.some((field) => isTlsTrust(field) && field.id === fieldId)) {
+			this.#logger.warn(`Ignoring a certificate report for "${fieldId}", which is not a tls-trust config field`)
+			return
+		}
+
+		// Modules retry connecting often, so only tell the host about changes
+		const json = certificate ? JSON.stringify(certificate) : undefined
+		if (this.#reportedCertificates.get(fieldId) === json) return
+
+		if (json === undefined) {
+			this.#reportedCertificates.delete(fieldId)
+		} else {
+			this.#reportedCertificates.set(fieldId, json)
+		}
+
+		this.#host.reportUntrustedCertificate(fieldId, certificate && structuredClone(certificate))
 	}
 
 	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {
@@ -606,6 +647,10 @@ function hasDynamicChoices(field: SomeCompanionConfigField): boolean {
 
 function isButton(field: SomeCompanionConfigField): boolean {
 	return field.type === 'button'
+}
+
+function isTlsTrust(field: SomeCompanionConfigField): boolean {
+	return field.type === 'tls-trust'
 }
 
 function withoutDynamicChoices(field: SomeCompanionConfigField): SomeCompanionConfigField {

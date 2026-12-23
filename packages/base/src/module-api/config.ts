@@ -118,6 +118,74 @@ export type CompanionConfigFieldBonjourDevice<TKey extends string = string> = Wi
 export type CompanionConfigFieldButton = z.infer<typeof Schema.configFieldButtonSchema>
 
 /**
+ * A field for the user to decide which TLS certificates to trust, for connecting to a device which uses a self-signed
+ * certificate. Companion owns the value: the module reads it, but never writes it.
+ * Use it with `createTlsVerifier`, which checks the certificates and reports the ones which are not trusted, for the user
+ * to approve.
+ * Only supported for fields declared with the `ConfigFields` export.
+ *
+ * The value is a {@link CompanionTlsTrustValue}, and starts as `{ mode: 'verify' }`. A module adding this field to an
+ * existing config should use `CreateTlsTrustUpgradeScript`.
+ *
+ * ### Example
+ * ```js
+ * {
+ * 	id: 'tlsTrust',
+ * 	type: 'tls-trust',
+ * 	label: 'TLS certificate'
+ * }
+ * ```
+ */
+export type CompanionConfigFieldTlsTrust<TKey extends string = string> = WithKey<
+	z.infer<typeof Schema.configFieldTlsTrustSchema>,
+	TKey
+>
+
+/**
+ * The value of a `tls-trust` config field
+ * - `verify`: only accept certificates which pass normal verification
+ * - `pinned`: also accept a certificate with the pinned public key, whatever its hostname, expiry and issuer
+ * - `any`: accept any certificate. This is insecure
+ */
+export type CompanionTlsTrustValue = z.infer<typeof Schema.tlsTrustValueSchema>
+
+/**
+ * Why a certificate is not trusted
+ * - `self-signed`: the certificate is signed by itself, or by a CA which is not trusted
+ * - `expired`: the certificate has expired, or is not valid yet
+ * - `unknown-issuer`: the issuer of the certificate is not known
+ * - `wrong-hostname`: the certificate is not for the host which was connected to
+ * - `changed`: the certificate does not have the pinned public key
+ * - `other`: something else, see `errorCode`
+ */
+export type CompanionUntrustedCertificateReason =
+	'self-signed' | 'expired' | 'unknown-issuer' | 'wrong-hostname' | 'changed' | 'other'
+
+/**
+ * A certificate which was not trusted, for the user to approve. Reported with `reportUntrustedCertificate`
+ */
+export interface CompanionUntrustedCertificate {
+	/** The host which was connected to */
+	host: string
+	/** The port which was connected to */
+	port: number
+	/** The SHA-256 of the public key of the certificate (SPKI DER), as lowercase hex */
+	publicKey: string
+	/** The SHA-256 of the whole certificate (DER), as lowercase hex */
+	fingerprint: string
+	/** Why the certificate is not trusted */
+	reason: CompanionUntrustedCertificateReason
+	/** The error code given by node, eg `DEPTH_ZERO_SELF_SIGNED_CERT` */
+	errorCode?: string
+	/** The subject of the certificate */
+	subject?: string
+	/** The issuer of the certificate */
+	issuer?: string
+	/** When the certificate expires, as an ISO 8601 string */
+	validTo?: string
+}
+
+/**
  * A text config field for secret values
  *
  * Note: the value for this will be in the secrets store, not the config store.
@@ -149,6 +217,7 @@ export type SomeCompanionConfigField<TKey extends string = string> =
 	| CompanionConfigFieldCheckbox<TKey>
 	| CompanionConfigFieldBonjourDevice<TKey>
 	| CompanionConfigFieldButton
+	| CompanionConfigFieldTlsTrust<TKey>
 	| CompanionConfigFieldSecret<TKey>
 
 /**

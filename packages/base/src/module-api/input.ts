@@ -22,7 +22,8 @@ export type CompanionInputFieldBase<TKey extends string = string> = WithKey<
 	TKey
 > & {
 	/** The type of this input field */
-	type: z.infer<typeof Schema.actionInputFieldSchema>['type'] | 'bonjour-device' | 'secret-text' | 'button'
+	type:
+		z.infer<typeof Schema.actionInputFieldSchema>['type'] | 'bonjour-device' | 'secret-text' | 'button' | 'tls-trust'
 }
 
 /**

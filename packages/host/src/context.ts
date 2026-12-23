@@ -6,6 +6,7 @@ import type {
 	CompanionPresetDefinitions,
 	CompanionPresetSection,
 	CompanionRecordedAction,
+	CompanionUntrustedCertificate,
 	CompanionVariableValue,
 	DropdownChoice,
 	ExpressionOptionsObject,
@@ -41,6 +42,11 @@ export interface ModuleHostContext<TConfig, TSecrets> {
 	updateFeedbackValues: (values: HostFeedbackValue[]) => void
 	/** The connection has updated its config, which should be persisted */
 	saveConfig(newConfig: TConfig | undefined, newSecrets: TSecrets | undefined): void
+	/**
+	 * The latest certificate of a `tls-trust` field was not trusted, or null once one was trusted.
+	 * Only sent when it changes, and only for the static `tls-trust` fields
+	 */
+	reportUntrustedCertificate: (fieldId: string, certificate: CompanionUntrustedCertificate | null) => void
 	/** Send an OSC message from the default osc listener in companion */
 	sendOSC: (host: string, port: number, path: string, args: OSCSomeArguments) => void
 	/** When the action-recorder is running, the module has recorded an action to add to the recorded stack */

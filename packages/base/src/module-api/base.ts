@@ -9,7 +9,7 @@ import type {
 	CompanionActionSchemaWithResult,
 	CompanionRecordedAction,
 } from './action.js'
-import type { CompanionConfigPanelContext, SomeCompanionConfigField } from './config.js'
+import type { CompanionConfigPanelContext, CompanionUntrustedCertificate, SomeCompanionConfigField } from './config.js'
 import type { InstanceStatus } from './enums.js'
 import type { CompanionFeedbackDefinitions, CompanionFeedbackSchema } from './feedback.js'
 import type {
@@ -142,6 +142,22 @@ export abstract class InstanceBase<TManifest extends InstanceTypes = InstanceTyp
 	): void
 	saveConfig(newConfig: TManifest['config'] | undefined, newSecrets?: TManifest['secrets']): void {
 		this.#context.saveConfig(newConfig, newSecrets)
+	}
+
+	/**
+	 * Report the certificate of the latest connection for a `tls-trust` field: one which was not trusted, for the user to
+	 * approve, or `null` once a certificate was trusted.
+	 * `createTlsVerifier` calls this for you, through its `report` option.
+	 * While a certificate is reported, Companion shows the connection as in error.
+	 * Reporting the same certificate again does nothing.
+	 * @param fieldId The id of the `tls-trust` field
+	 * @param certificate The certificate which was not trusted, or null when one was trusted
+	 */
+	reportUntrustedCertificate(
+		fieldId: StringKeys<TManifest['config']>,
+		certificate: CompanionUntrustedCertificate | null,
+	): void {
+		this.#context.reportUntrustedCertificate(fieldId, certificate)
 	}
 
 	/**

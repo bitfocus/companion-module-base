@@ -3,6 +3,7 @@ import {
 	InstanceBase,
 	type CompanionConfigPanelContext,
 	type CompanionStaticConfigFields,
+	type CompanionUntrustedCertificate,
 	type InstanceTypes,
 	type SomeCompanionConfigField,
 } from '@companion-module/base'
@@ -33,6 +34,7 @@ function createMockHost(): ModuleHostContext<any, any> {
 		setVariableValues: vi.fn(),
 		updateFeedbackValues: vi.fn(),
 		saveConfig: vi.fn(),
+		reportUntrustedCertificate: vi.fn(),
 		sendOSC: vi.fn(),
 		recordAction: vi.fn(),
 		setCustomVariable: vi.fn(),
@@ -262,6 +264,7 @@ describe('InstanceWrapper config fields', () => {
 	function createConfigInstance(
 		staticConfigFields: SomeCompanionConfigField[] | null,
 		members: {
+			init?: () => Promise<void>
 			getConfigFields?: () => SomeCompanionConfigField[]
 			handleConfigPanel?: (ctx: CompanionConfigPanelContext) => void
 		},
@@ -275,7 +278,8 @@ describe('InstanceWrapper config fields', () => {
 
 		const saveConfig = vi.fn()
 		const updateConfigPanel = vi.fn()
-		const host = { ...createMockHost(), saveConfig, updateConfigPanel }
+		const reportUntrustedCertificate = vi.fn()
+		const host = { ...createMockHost(), saveConfig, updateConfigPanel, reportUntrustedCertificate }
 		const wrapper = new InstanceWrapper<InstanceTypes>(
 			'test-id',
 			host,
@@ -284,7 +288,7 @@ describe('InstanceWrapper config fields', () => {
 			staticConfigFields,
 			latestModuleApiVersion,
 		)
-		return { wrapper, saveConfig, updateConfigPanel }
+		return { wrapper, saveConfig, updateConfigPanel, reportUntrustedCertificate }
 	}
 
 	it('static fields: used for the defaults on first init, without calling getConfigFields', async () => {
@@ -415,6 +419,89 @@ describe('InstanceWrapper config fields', () => {
 		await expect(createConfigInstance(staticFields, {}).wrapper.pressConfigPanelButton(1, 'rescan')).rejects.toThrow(
 			'not supported',
 		)
+	})
+
+	describe('tls-trust', () => {
+		const tlsFields: SomeCompanionConfigField[] = [
+			{ id: 'host', type: 'textinput', label: 'Host', default: '' },
+			{ id: 'tlsTrust', type: 'tls-trust', label: 'TLS certificate' },
+		]
+		const certificate: CompanionUntrustedCertificate = {
+			host: '10.0.0.1',
+			port: 443,
+			publicKey: 'a'.repeat(64),
+			fingerprint: 'b'.repeat(64),
+			reason: 'self-signed',
+		}
+
+		async function createTlsInstance() {
+			const modules: InstanceBase<InstanceTypes>[] = []
+			const result = createConfigInstance(tlsFields, {
+				async init(this: InstanceBase<InstanceTypes>) {
+					modules.push(this)
+				},
+			})
+			await result.wrapper.init(createInitMessage())
+			return { ...result, module: modules[0] }
+		}
+
+		it('starts as verify on first init', async () => {
+			const { wrapper, saveConfig } = createConfigInstance(tlsFields, {})
+
+			await wrapper.init({ ...createInitMessage(), isFirstInit: true })
+
+			expect(saveConfig).toHaveBeenCalledWith({ host: '', tlsTrust: { mode: 'verify' } }, {})
+		})
+
+		it('dropped on the legacy path, with a warning', async () => {
+			const { wrapper } = createConfigInstance(null, { getConfigFields: () => tlsFields })
+
+			await expect(wrapper.getConfigFields()).resolves.toEqual([tlsFields[0]])
+			await expect(wrapper.getConfigFields()).resolves.toEqual([tlsFields[0]])
+			expect(warnings).toEqual([expect.stringContaining('tls-trust config fields are only supported')])
+		})
+
+		it('forwards a report and its clearing, but not repeats', async () => {
+			const { module, reportUntrustedCertificate } = await createTlsInstance()
+
+			// Nothing is reported yet, so there is nothing to clear
+			module.reportUntrustedCertificate('tlsTrust', null)
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			module.reportUntrustedCertificate('tlsTrust', { ...certificate })
+			module.reportUntrustedCertificate('tlsTrust', { ...certificate, reason: 'expired' })
+			module.reportUntrustedCertificate('tlsTrust', null)
+			module.reportUntrustedCertificate('tlsTrust', null)
+
+			expect(reportUntrustedCertificate.mock.calls).toEqual([
+				['tlsTrust', certificate],
+				['tlsTrust', { ...certificate, reason: 'expired' }],
+				['tlsTrust', null],
+			])
+		})
+
+		it('ignores a report for a field which is not tls-trust', async () => {
+			const { module, reportUntrustedCertificate } = await createTlsInstance()
+
+			module.reportUntrustedCertificate('host', certificate)
+
+			expect(reportUntrustedCertificate).not.toHaveBeenCalled()
+			expect(warnings).toEqual([expect.stringContaining('not a tls-trust config field')])
+		})
+
+		it('sends a repeat again once the value of the field changed', async () => {
+			const { wrapper, module, reportUntrustedCertificate } = await createTlsInstance()
+
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+
+			// The label changing doesn't make Companion forget the report
+			await wrapper.configUpdateAndLabel('new-label', { a: 1 }, {})
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(1)
+
+			await wrapper.configUpdateAndLabel('new-label', { a: 1, tlsTrust: { mode: 'any' } }, {})
+			module.reportUntrustedCertificate('tlsTrust', certificate)
+			expect(reportUntrustedCertificate).toHaveBeenCalledTimes(2)
+		})
 	})
 
 	it('config panel: rejects a start before init', async () => {
