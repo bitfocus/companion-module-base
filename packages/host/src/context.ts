@@ -66,6 +66,8 @@ export interface HostConfigPanelUpdate {
 	choices: Record<string, DropdownChoice[]>
 	/** The new text of static-text fields, by field id */
 	text: Record<string, string>
+	/** The ids of the buttons which have a handler, replacing the previous list, or null when it has not changed */
+	buttons: string[] | null
 }
 
 export interface HostActionDefinition {

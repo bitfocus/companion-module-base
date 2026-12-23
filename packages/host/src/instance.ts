@@ -319,6 +319,15 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 				)
 				this.#staticConfigFields = this.#staticConfigFields.map(withoutDynamicChoices)
 			}
+
+			const buttonIds = this.#staticConfigFields.filter(isButton).map((field) => field.id)
+			if (buttonIds.length > 0) {
+				// Nothing could ever handle a press
+				this.#logger.warn(
+					`The config fields ${buttonIds.join(', ')} are buttons, but the module does not implement handleConfigPanel. They are ignored`,
+				)
+				this.#staticConfigFields = this.#staticConfigFields.filter((field) => !isButton(field))
+			}
 		}
 	}
 
@@ -468,8 +477,10 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 		const rawFields = this.#instance.getConfigFields?.() ?? []
 
-		// dynamicChoices needs a config panel session, which these modules don't get
-		return this.#sanitiseConfigFields(rawFields).map(withoutDynamicChoices)
+		// dynamicChoices and buttons need a config panel session, which these modules don't get
+		return this.#sanitiseConfigFields(rawFields)
+			.filter((field) => !isButton(field))
+			.map(withoutDynamicChoices)
 	}
 
 	#sanitiseConfigFields(rawFields: SomeCompanionConfigField[]): SomeCompanionConfigField[] {
@@ -499,6 +510,16 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 	/** The last config panel of the connection has closed */
 	async stopConfigPanel(sessionId: number): Promise<void> {
 		this.#configPanel?.stop(sessionId)
+	}
+
+	/**
+	 * A button of a config panel has been pressed. Resolves once the module has handled the press
+	 * @throws if the press can't be handled, or the handler of the module fails
+	 */
+	async pressConfigPanelButton(sessionId: number, fieldId: string): Promise<void> {
+		if (!this.#configPanel) throw new Error('handleConfigPanel is not supported')
+
+		await this.#configPanel.pressButton(sessionId, fieldId)
 	}
 
 	async httpRequest(request: CompanionHTTPRequest): Promise<CompanionHTTPResponse> {
@@ -581,6 +602,10 @@ export class InstanceWrapper<TManifest extends InstanceTypes> {
 
 function hasDynamicChoices(field: SomeCompanionConfigField): boolean {
 	return (field.type === 'dropdown' || field.type === 'multidropdown') && !!field.dynamicChoices
+}
+
+function isButton(field: SomeCompanionConfigField): boolean {
+	return field.type === 'button'
 }
 
 function withoutDynamicChoices(field: SomeCompanionConfigField): SomeCompanionConfigField {

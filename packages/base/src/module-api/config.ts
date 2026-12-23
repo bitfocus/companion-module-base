@@ -102,6 +102,22 @@ export type CompanionConfigFieldBonjourDevice<TKey extends string = string> = Wi
 >
 
 /**
+ * A button, which runs a handler registered with `onButtonPress` from `handleConfigPanel`.
+ * It has no value. The button is disabled while no handler is registered, and while a press is running.
+ * Only supported for fields declared with the `ConfigFields` export, by a module which implements `handleConfigPanel`.
+ *
+ * ### Example
+ * ```js
+ * {
+ * 	id: 'rescan',
+ * 	type: 'button',
+ * 	label: 'Rescan network'
+ * }
+ * ```
+ */
+export type CompanionConfigFieldButton = z.infer<typeof Schema.configFieldButtonSchema>
+
+/**
  * A text config field for secret values
  *
  * Note: the value for this will be in the secrets store, not the config store.
@@ -132,6 +148,7 @@ export type SomeCompanionConfigField<TKey extends string = string> =
 	| CompanionConfigFieldNumber<TKey>
 	| CompanionConfigFieldCheckbox<TKey>
 	| CompanionConfigFieldBonjourDevice<TKey>
+	| CompanionConfigFieldButton
 	| CompanionConfigFieldSecret<TKey>
 
 /**
@@ -172,4 +189,26 @@ export interface CompanionConfigPanelContext<TManifest extends InstanceTypes = I
 	 * A field with no label and an empty value is not shown, so this can hide a hint.
 	 */
 	updateText(fieldId: string, text: string): void
+
+	/**
+	 * Handle presses of a `button` field, for the rest of this session.
+	 * Registering a handler for the same field again replaces the previous one.
+	 * The button is disabled while no handler is registered, and while a press is running.
+	 * If the handler throws or rejects, the error is shown in the config panel.
+	 * @returns A function which removes this handler. It does nothing once the handler has been replaced
+	 */
+	onButtonPress(fieldId: string, handler: CompanionConfigPanelButtonHandler): () => void
+}
+
+/**
+ * Handles a press of a `button` config field
+ */
+export type CompanionConfigPanelButtonHandler = (press: CompanionConfigPanelButtonPress) => void | Promise<void>
+
+/**
+ * A press of a `button` config field
+ */
+export interface CompanionConfigPanelButtonPress {
+	/** Aborted when the config panel session ends, which a long running press should stop for */
+	readonly signal: AbortSignal
 }

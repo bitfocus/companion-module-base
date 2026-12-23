@@ -144,6 +144,17 @@ export const configFieldBonjourDeviceSchema = z.object({
 	labelExpression: z.string().optional(),
 })
 
+export const configFieldButtonSchema = z.object({
+	...configFieldCommonShape,
+	type: z.literal('button'),
+
+	/**
+	 * Disable the button while the config panel has unsaved changes, for a press which acts on the saved config
+	 * Default: false
+	 */
+	disabledWhileDirty: z.boolean().optional(),
+})
+
 export const configFieldSecretSchema = z.object({
 	...configFieldCommonShape,
 	type: z.literal('secret-text'),
@@ -161,5 +172,6 @@ export const configFieldSchema = z.discriminatedUnion('type', [
 	configFieldNumberSchema,
 	configFieldCheckboxSchema,
 	configFieldBonjourDeviceSchema,
+	configFieldButtonSchema,
 	configFieldSecretSchema,
 ])
