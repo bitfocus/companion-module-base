@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.0](https://github.com/bitfocus/companion-module-base/compare/companion-module-host-v1.2.1...companion-module-host-v1.3.0) (2026-12-23)
+
+
+### Features
+
+* add a button config field, handled by the config panel session ([#298](https://github.com/bitfocus/companion-module-base/issues/298)) ([b281b66](https://github.com/bitfocus/companion-module-base/commit/b281b66318b04f33333ad80b4a48cfe0120068be))
+* add a tls-trust config field, and a TLS verifier for trusting self-signed certificates ([#299](https://github.com/bitfocus/companion-module-base/issues/299)) ([449503d](https://github.com/bitfocus/companion-module-base/commit/449503dcdb1a00722622d36366539ac52453dca8)), refs [#294](https://github.com/bitfocus/companion-module-base/issues/294)
+* add executionTimeout for actions ([8ffed90](https://github.com/bitfocus/companion-module-base/commit/8ffed90295e19ba121e436fe69ec0b156ee32083))
+* add expression local variables to presets ([1bfaff1](https://github.com/bitfocus/companion-module-base/commit/1bfaff156f8c6d65a73dbf257011412a065d82de))
+* allow preset local variables to define an input field ([#292](https://github.com/bitfocus/companion-module-base/issues/292)) ([0cf415a](https://github.com/bitfocus/companion-module-base/commit/0cf415a49fb20f72656c3a4461c7a33f644c3c7e))
+* define the input and config fields as zod schemas ([64b5150](https://github.com/bitfocus/companion-module-base/commit/64b5150e9e3233f10b763ced395f8ea8b9289c7e))
+* static ConfigFields and config panel sessions ([#295](https://github.com/bitfocus/companion-module-base/issues/295)) ([f2a5e21](https://github.com/bitfocus/companion-module-base/commit/f2a5e21190204f33a70ef124724dbf893ac50a9e))
+
+
+### Bug Fixes
+
+* warn about duplicate preset section and definition ids ([8ac438d](https://github.com/bitfocus/companion-module-base/commit/8ac438db56c4e49bbdb01bd37e5f8ac495095fa2))
+
 ## [1.2.1](https://github.com/bitfocus/companion-module-base/compare/companion-module-host-v1.2.0...companion-module-host-v1.2.1) (2026-10-09)
 
 
